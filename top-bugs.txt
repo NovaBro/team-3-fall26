@@ -1,0 +1,37 @@
+Top Testing Party bugs (open issues on gcivil-nyu-org/team-3-fall26)
+Ranked by importance: security / AuthZ, privacy, data integrity, product correctness, then UX.
+Finder = GitHub issue author. Recorded 2026-12-01.
+
+Rank  Issue  Severity  Found by                         Title
+----  -----  --------  -------------------------------  -----
+1     #175   Critical  divyanshmaurya                   Signed-out visitors can create/rename places via GET
+2     #187   Critical  divyanshmaurya                   Confirming email logs you into an account someone else created
+3     #176   Critical  divyanshmaurya                   Signed-out visitors can trigger billable Google Places calls
+4     #188   Critical  divyanshmaurya                   Email can be changed to any address without confirmation
+5     #209   High      divyanshmaurya                   Profile pictures leak GPS EXIF on a public URL
+6     #210   High      divyanshmaurya                   Login reveals whether password is correct for unverified accounts
+7     #177   High      divyanshmaurya                   Photos >~1 MB get 413; review half-saves with no error
+8     #178   Major     divyanshmaurya                   Double-click posts duplicate reviews; users cannot delete
+9     #179   Major     divyanshmaurya                   "Median meal calories" shows a 0-100 score, not kcal
+10    #211   Major     Rakshit Dongre (@rxd5484)        Not interested restaurants reappear after mood change
+
+Issue URLs (upstream):
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/175
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/187
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/176
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/188
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/209
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/210
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/177
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/178
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/179
+  https://github.com/gcivil-nyu-org/team-3-fall26/issues/211
+
+Finder totals (all 22 open Testing Party bugs):
+  divyanshmaurya              12 bugs (9 of top 10)
+  Simon Savine (@simonsavine)  7 bugs
+  Rakshit Dongre (@rxd5484)    4 bugs
+
+Notes:
+  - #211 was marked pending verification by the reporter.
+  - Closed issues and non-bug open issues were excluded from this ranking.
