@@ -269,6 +269,26 @@ class ProfileTests(TestCase):
             f"{reverse('accounts:login')}?next={reverse('accounts:profile')}",
         )
 
+    def test_failed_profile_save_keeps_saved_name_in_account_card(self):
+        profile = UserProfile.objects.create(user=self.user, name="Saved Name")
+        url = reverse("accounts:profile")
+        data = {"action": "save_fixed", "name": "Draft Name", "phone_number": "zzz"}
+
+        failed = self.client.post(url, data)
+
+        self.assertContains(failed, "Enter a valid phone number.")
+        self.assertContains(
+            failed, '<p class="account-info__name">Saved Name</p>', html=True
+        )
+        self.assertEqual(failed.context["fixed_form"]["name"].value(), "Draft Name")
+        profile.refresh_from_db()
+        self.assertEqual(profile.name, "Saved Name")
+
+        saved = self.client.post(url, {**data, "phone_number": ""}, follow=True)
+        self.assertContains(
+            saved, '<p class="account-info__name">Draft Name</p>', html=True
+        )
+
     def test_profile_page_renders_both_sections(self):
         response = self.client.get(reverse("accounts:profile"))
         self.assertEqual(response.status_code, 200)
