@@ -74,6 +74,7 @@ def _google_payload(
     labels=None,
     photos_by_comment=None,
     replies_by_parent=None,
+    viewer_id=None,
 ):
     if kind not in GOOGLE_ENRICHMENT_KINDS or not key:
         return None
@@ -99,7 +100,13 @@ def _google_payload(
                 "text": review.text,
                 "relative_time": review.relative_time,
                 "comments": [
-                    _comment_dict(comment, labels, photos_by_comment, replies_by_parent)
+                    _comment_dict(
+                        comment,
+                        labels,
+                        photos_by_comment,
+                        replies_by_parent,
+                        viewer_id=viewer_id,
+                    )
                     for comment in comments_by_review.get(review.id, [])
                 ],
             }
@@ -108,7 +115,14 @@ def _google_payload(
     }
 
 
-def _photo_dict(photo, labels):
+def _can_delete_photo(photo, user_id, comment_user_id=None):
+    """Uploader, or the author of the comment it is attached to (#192)."""
+    if user_id is None:
+        return False
+    return user_id in (photo.user_id, comment_user_id)
+
+
+def _photo_dict(photo, labels, viewer_id=None, comment_user_id=None):
     if not photo.image:
         return None
     return {
@@ -116,16 +130,22 @@ def _photo_dict(photo, labels):
         "url": photo.image.url,
         "author": labels.get(photo.user_id, "User"),
         "created_at": photo.created_at.isoformat(),
+        "can_delete": _can_delete_photo(photo, viewer_id, comment_user_id),
     }
 
 
 def _comment_dict(
-    comment, labels, photos_by_comment, replies_by_parent=None, ratings_by_user=None
+    comment,
+    labels,
+    photos_by_comment,
+    replies_by_parent=None,
+    ratings_by_user=None,
+    viewer_id=None,
 ):
     photos = [
         item
         for item in (
-            _photo_dict(photo, labels)
+            _photo_dict(photo, labels, viewer_id, comment.user_id)
             for photo in photos_by_comment.get(comment.id, [])
         )
         if item is not None
@@ -136,13 +156,14 @@ def _comment_dict(
         "text": comment.text,
         "created_at": comment.created_at.isoformat(),
         "photos": photos,
+        "is_mine": viewer_id is not None and comment.user_id == viewer_id,
     }
     if ratings_by_user is not None:
         # The author's star rating for this place, shown on the review row (#200).
         payload["rating"] = ratings_by_user.get(comment.user_id)
     if replies_by_parent is not None:
         payload["replies"] = [
-            _comment_dict(reply, labels, photos_by_comment)
+            _comment_dict(reply, labels, photos_by_comment, viewer_id=viewer_id)
             for reply in replies_by_parent.get(comment.id, [])
         ]
     return payload
@@ -162,6 +183,7 @@ def panel_payload(request, subject):
             "created_at"
         )[:COMMENT_LIMIT]
     )
+    viewer_id = request.user.id if request.user.is_authenticated else None
     photos = list(subject.photos.select_related("comment").all()[:PHOTO_LIMIT])
     labels = _author_labels(
         {item.user_id for item in comments} | {item.user_id for item in photos}
@@ -209,12 +231,13 @@ def panel_payload(request, subject):
                 photos_by_comment,
                 replies_by_parent,
                 ratings_by_user=ratings_by_user,
+                viewer_id=viewer_id,
             )
             for comment in top_level
         ],
         "photos": [
             item
-            for item in (_photo_dict(photo, labels) for photo in pin_photos)
+            for item in (_photo_dict(photo, labels, viewer_id) for photo in pin_photos)
             if item is not None
         ],
         "google": _google_payload(
@@ -224,6 +247,7 @@ def panel_payload(request, subject):
             labels=labels,
             photos_by_comment=photos_by_comment,
             replies_by_parent=replies_by_parent,
+            viewer_id=viewer_id,
         ),
     }
 
@@ -280,7 +304,8 @@ def _parent_comment(subject, raw_parent_id):
     return parent, None
 
 
-def _comment_for_photo(subject, raw_comment_id):
+def _comment_for_photo(subject, raw_comment_id, user_id):
+    """Return the viewer's own comment on *subject*, or an error (#192)."""
     if raw_comment_id in (None, ""):
         return None, None
     try:
@@ -290,6 +315,10 @@ def _comment_for_photo(subject, raw_comment_id):
     comment = UserComment.objects.filter(pk=comment_id, subject=subject).first()
     if comment is None:
         return None, JsonResponse({"error": "Comment not found."}, status=400)
+    if comment.user_id != user_id:
+        return None, JsonResponse(
+            {"error": "You can only add photos to your own comments."}, status=403
+        )
     return comment, None
 
 
@@ -377,7 +406,9 @@ def photo(request, kind, key):
         cleaned = ImageField().clean(upload)
     except ValidationError:
         return JsonResponse({"error": "Upload an image file."}, status=400)
-    linked_comment, error = _comment_for_photo(subject, request.POST.get("comment_id"))
+    linked_comment, error = _comment_for_photo(
+        subject, request.POST.get("comment_id"), request.user.id
+    )
     if error is not None:
         return error
     UserPhoto.objects.create(
@@ -386,4 +417,29 @@ def photo(request, kind, key):
         user_id=request.user.id,
         image=cleaned,
     )
+    return JsonResponse(panel_payload(request, subject))
+
+
+@login_required
+@require_POST
+def photo_delete(request, kind, key, photo_id):
+    """Remove a photo; allowed for its uploader or the linked comment's author."""
+    subject = CommunitySubject.objects.filter(kind=kind, key=key).first()
+    if subject is None:
+        raise Http404("Place not found.")
+    item = (
+        UserPhoto.objects.filter(pk=photo_id, subject=subject)
+        .select_related("comment")
+        .first()
+    )
+    if item is None:
+        raise Http404("Photo not found.")
+    comment_user_id = item.comment.user_id if item.comment_id else None
+    if not _can_delete_photo(item, request.user.id, comment_user_id):
+        return JsonResponse(
+            {"error": "You can only remove your own photos."}, status=403
+        )
+    if item.image:
+        item.image.delete(save=False)
+    item.delete()
     return JsonResponse(panel_payload(request, subject))

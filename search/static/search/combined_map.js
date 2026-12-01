@@ -277,7 +277,7 @@
     if ((payload.photos || []).length) {
       const strip = document.createElement("div");
       strip.className = "rv-photos";
-      payload.photos.forEach((photo) => strip.appendChild(renderPhoto(photo)));
+      payload.photos.forEach((photo) => strip.appendChild(renderPhoto(point, photo)));
       list.before(strip);
     }
 
@@ -355,7 +355,7 @@
     }
   }
 
-  function renderPhoto(photo) {
+  function renderPhoto(point, photo) {
     const figure = document.createElement("figure");
     figure.className = "community-photo";
     const image = document.createElement("img");
@@ -363,6 +363,18 @@
     image.alt = photo.author ? `Photo from ${photo.author}` : "Visitor photo";
     figure.appendChild(image);
     if (photo.author) addText(figure, "figcaption", "muted", photo.author);
+    // #192: the uploader or the comment's author can remove a photo.
+    if (photo.can_delete && photo.id) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "community-reply-toggle";
+      remove.textContent = "Remove photo";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm("Remove this photo?")) return;
+        await postCommunity(point, `photo/${photo.id}/delete`, new FormData());
+      });
+      figure.appendChild(remove);
+    }
     return figure;
   }
 
@@ -427,7 +439,7 @@
     addText(block, "strong", "", comment.author || "User");
     addText(block, "p", "", comment.text || "");
     (comment.photos || []).forEach((photo) => {
-      block.appendChild(renderPhoto(photo));
+      block.appendChild(renderPhoto(point, photo));
     });
 
     (comment.replies || []).forEach((reply) => {
@@ -444,13 +456,12 @@
         parentId: comment.id,
         includePhoto: true,
       });
-      const photoForm = createPhotoForm(point, comment.id);
-      actions.append(
-        createToggle("Reply", replyForm),
-        createToggle("Add photo", photoForm),
-        replyForm,
-        photoForm,
-      );
+      actions.append(createToggle("Reply", replyForm));
+      // #192: only the comment's author may attach photos to it.
+      const photoForm = comment.is_mine ? createPhotoForm(point, comment.id) : null;
+      if (photoForm) actions.append(createToggle("Add photo", photoForm));
+      actions.append(replyForm);
+      if (photoForm) actions.append(photoForm);
       block.appendChild(actions);
     }
     return block;

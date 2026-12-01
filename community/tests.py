@@ -198,6 +198,108 @@ class CommunityPanelTests(TestCase):
         self.assertEqual(len(saved.json()["comments"][0]["photos"]), 1)
         self.assertEqual(UserPhoto.objects.get().comment_id, parent_id)
 
+    def test_photo_on_someone_elses_comment_is_forbidden(self):
+        # Testing Party #192: only a comment's author may attach photos to it.
+        other = User.objects.create_user(
+            username="intruder", password="sTr0ngPass!2026x"
+        )
+        self.client.force_login(self.user)
+        comment_url = reverse(
+            "community:comment", kwargs={"kind": self.kind, "key": self.key}
+        )
+        photo_url = reverse(
+            "community:photo", kwargs={"kind": self.kind, "key": self.key}
+        )
+        created = self.client.post(comment_url, {"text": "Mine."})
+        comment_id = created.json()["created_comment_id"]
+        self.assertTrue(created.json()["comments"][0]["is_mine"])
+
+        self.client.force_login(other)
+        panel = self.client.get(
+            reverse("community:detail", kwargs={"kind": self.kind, "key": self.key})
+        )
+        self.assertFalse(panel.json()["comments"][0]["is_mine"])
+        with tempfile.TemporaryDirectory() as media_root, override_settings(
+            MEDIA_ROOT=media_root
+        ):
+            response = self.client.post(
+                photo_url, {"photo": _png(), "comment_id": comment_id}
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(UserPhoto.objects.exists())
+
+    def test_photo_delete_permissions(self):
+        # Testing Party #192: the comment's author can remove photos on it.
+        other = User.objects.create_user(
+            username="intruder", password="sTr0ngPass!2026x"
+        )
+        third = User.objects.create_user(
+            username="bystander", password="sTr0ngPass!2026x"
+        )
+        subject = CommunitySubject.objects.create(kind=self.kind, key=self.key)
+        comment = UserComment.objects.create(
+            subject=subject, user_id=self.user.id, text="Mine."
+        )
+        with tempfile.TemporaryDirectory() as media_root, override_settings(
+            MEDIA_ROOT=media_root
+        ):
+            # Simulates a photo attached before the #192 fix.
+            planted = UserPhoto.objects.create(
+                subject=subject, comment=comment, user_id=other.id, image=_png()
+            )
+            own_pin = UserPhoto.objects.create(
+                subject=subject, user_id=other.id, image=_png()
+            )
+
+            def delete_url(photo):
+                return reverse(
+                    "community:photo_delete",
+                    kwargs={"kind": self.kind, "key": self.key, "photo_id": photo.id},
+                )
+
+            self.client.force_login(third)
+            panel = self.client.get(
+                reverse("community:detail", kwargs={"kind": self.kind, "key": self.key})
+            ).json()
+            self.assertFalse(panel["comments"][0]["photos"][0]["can_delete"])
+            self.assertFalse(panel["photos"][0]["can_delete"])
+            self.assertEqual(self.client.post(delete_url(planted)).status_code, 403)
+            self.assertEqual(self.client.post(delete_url(own_pin)).status_code, 403)
+
+            # The comment's author can remove someone else's photo on it...
+            self.client.force_login(self.user)
+            response = self.client.post(delete_url(planted))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["comments"][0]["photos"], [])
+            # ...but not a pin photo uploaded by someone else.
+            self.assertFalse(response.json()["photos"][0]["can_delete"])
+            self.assertEqual(self.client.post(delete_url(own_pin)).status_code, 403)
+
+            # The uploader can remove their own photo.
+            self.client.force_login(other)
+            response = self.client.post(delete_url(own_pin))
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["photos"], [])
+            self.assertFalse(UserPhoto.objects.exists())
+
+            missing = reverse(
+                "community:photo_delete",
+                kwargs={"kind": self.kind, "key": self.key, "photo_id": 9999},
+            )
+            self.assertEqual(self.client.post(missing).status_code, 404)
+            unknown = reverse(
+                "community:photo_delete",
+                kwargs={"kind": self.kind, "key": "google:nope", "photo_id": 1},
+            )
+            self.assertEqual(self.client.post(unknown).status_code, 404)
+
+    def test_photo_delete_requires_login(self):
+        url = reverse(
+            "community:photo_delete",
+            kwargs={"kind": self.kind, "key": self.key, "photo_id": 1},
+        )
+        self.assertEqual(self.client.post(url).status_code, 302)
+
     def test_comment_under_google_review(self):
         self.client.force_login(self.user)
         review = PlaceReview.objects.get(author_name="Sam")
