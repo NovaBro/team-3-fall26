@@ -597,6 +597,36 @@ class ProfileTests(TestCase):
             profile = UserProfile.objects.get(user=self.user)
             self.assertTrue(profile.picture.name.startswith("profile_pictures/"))
 
+    def test_non_image_picture_shows_error_not_success(self):
+        # Testing Party #196: a text file (or one renamed to .png) must be
+        # rejected with a field error, not "Profile updated."
+        for name, content_type in (
+            ("tp1.txt", "text/plain"),
+            ("tp1fake.png", "image/png"),
+        ):
+            with self.subTest(name=name):
+                upload = SimpleUploadedFile(name, b"not an image", content_type)
+                with tempfile.TemporaryDirectory() as tmp, override_settings(
+                    MEDIA_ROOT=tmp
+                ):
+                    response = self.client.post(
+                        reverse("accounts:profile"),
+                        {"action": "save_fixed", "picture": upload},
+                        follow=True,
+                    )
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(response, "Profile updated.")
+                self.assertContains(response, "Please fix the errors below.")
+                self.assertContains(response, "Upload a valid image.")
+                profile = UserProfile.objects.get(user=self.user)
+                self.assertFalse(profile.picture)
+
+    def test_profile_page_has_client_side_picture_error_slot(self):
+        # #196: picking a non-image shows an inline error instead of auto-saving.
+        response = self.client.get(reverse("accounts:profile"))
+        self.assertContains(response, 'id="id_picture_error"')
+        self.assertContains(response, "createImageBitmap")
+
     def test_log_mood_creates_todays_entry(self):
         response = self.client.post(
             reverse("accounts:profile"),
