@@ -199,6 +199,29 @@ class FindFoodPageTests(FindFoodData):
         self.assertEqual(list(manhattan), ["Uptown Grocer"])
         self.assertEqual(manhattan["Uptown Grocer"]["borough"], "Manhattan")
 
+    def test_borough_filter_ignores_street_names_in_the_address(self):
+        # A Brooklyn cafe on Manhattan Ave is not in Manhattan (#203).
+        make_restaurant(
+            "greenpoint",
+            "Lite Bites Cafe",
+            address="700 Manhattan Ave, Brooklyn, NY 11222, USA",
+            boro="Brooklyn",
+            zipcode="11222",
+        )
+        make_restaurant(
+            "no-boro",
+            "Unsorted Deli",
+            address="9 Bronx Blvd, New York, NY 10002, USA",
+            boro="",
+            zipcode="10002",
+        )
+        search = {"types": "restaurant", "q": "e"}
+        self.assertNotIn("Lite Bites Cafe", self.items({**search, "area": "Manhattan"}))
+        self.assertIn("Lite Bites Cafe", self.items({**search, "area": "Brooklyn"}))
+        # Rows without a stored borough fall back to the ZIP code.
+        self.assertIn("Unsorted Deli", self.items({**search, "area": "Manhattan"}))
+        self.assertNotIn("Unsorted Deli", self.items({**search, "area": "Bronx"}))
+
     def test_name_filter_and_store_types(self):
         self.assertEqual(list(self.items({"q": "healthy"})), ["Healthy Corner"])
         self.assertEqual(
