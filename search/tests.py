@@ -399,22 +399,12 @@ class RestaurantDetailGoogleTests(TestCase):
         self.assertNotContains(response, "No Google data stored yet")
         self.assertNotContains(response, "Get Google data")
 
-    @patch("search.views.enrich_place_id")
-    def test_refresh_post_enriches_and_redirects(self, enrich):
-        response = self.client.post(reverse("search:refresh_place", args=["1"]))
-        self.assertRedirects(response, reverse("search:restaurant_detail", args=["1"]))
-        enrich.assert_called_once_with("1")
-
-    @patch("search.views.enrich_place_id", side_effect=PlacesAPIError("boom"))
-    def test_refresh_post_reports_error(self, enrich):
-        response = self.client.post(
-            reverse("search:refresh_place", args=["1"]), follow=True
-        )
-        self.assertContains(response, "Could not fetch Google data")
-
-    def test_refresh_get_not_allowed(self):
-        response = self.client.get(reverse("search:refresh_place", args=["1"]))
-        self.assertEqual(response.status_code, 405)
+    def test_refresh_google_route_removed(self):
+        # Testing Party #176: anonymous POST to /refresh-google/ billed Places.
+        response = self.client.post("/restaurant/1/refresh-google/")
+        self.assertEqual(response.status_code, 404)
+        response = self.client.get("/restaurant/1/refresh-google/")
+        self.assertEqual(response.status_code, 404)
 
 
 class HomeTopPicksTests(TestCase):

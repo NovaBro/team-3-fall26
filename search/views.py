@@ -6,7 +6,6 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
@@ -1404,17 +1403,6 @@ def restaurant_what_to_order(request, place_id):
         place_id=place_id,
     )
     return render(request, "search/_what_to_order.html", {"result": result})
-
-
-@require_POST
-def refresh_place(request, place_id):
-    try:
-        enrich_place_id(place_id)
-    except PlacesAPIError as exc:
-        messages.error(request, f"Could not fetch Google data: {exc}")
-    else:
-        messages.success(request, "Google data updated.")
-    return redirect("search:restaurant_detail", place_id=place_id)
 
 
 def place_panel(request):
