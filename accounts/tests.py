@@ -449,6 +449,31 @@ class ProfileTests(TestCase):
         profile = UserProfile.objects.get(user=self.user)
         self.assertEqual(profile.phone_number, "")
 
+    def test_phone_number_with_only_punctuation_does_not_replace_saved_number(self):
+        url = reverse("accounts:profile")
+        valid_number = "+1 (212) 555-0100"
+        data = {
+            "action": "save_fixed",
+            "name": "Sam Rivera",
+            "phone_number": valid_number,
+        }
+        self.assertRedirects(self.client.post(url, data), url)
+        profile = UserProfile.objects.get(user=self.user)
+        self.assertEqual(profile.phone_number, valid_number)
+
+        for invalid_number in ("-------", "+ (---) --"):
+            with self.subTest(phone=invalid_number):
+                response = self.client.post(
+                    url, {**data, "phone_number": invalid_number}
+                )
+                self.assertContains(response, "Enter a valid phone number.")
+                profile.refresh_from_db()
+                self.assertEqual(profile.phone_number, valid_number)
+
+        self.assertRedirects(self.client.post(url, {**data, "phone_number": ""}), url)
+        profile.refresh_from_db()
+        self.assertEqual(profile.phone_number, "")
+
     def test_other_users_cannot_see_phone_number_on_public_profile(self):
         self.client.post(
             reverse("accounts:profile"),
