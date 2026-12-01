@@ -251,14 +251,6 @@ document.addEventListener("click", (e) => {
     const write = e.target.closest(".pp-write");
     if (write) setTab(panelOf(write), "reviews");
   }, true);
-  const panel = document.getElementById("community-panel");
-  if (panel) {
-    let last = "";
-    new MutationObserver(() => {
-      const name = panel.querySelector(".pp-name")?.textContent || "";
-      if (name !== last) { last = name; panel.dataset.tab = "overview"; }
-    }).observe(panel, { childList: true });
-  }
 })();
 
 // 89: favorite hearts (list rows and panel): same Like as Explore more.
