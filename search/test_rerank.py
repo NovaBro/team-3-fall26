@@ -143,6 +143,31 @@ class RerankEndpointTests(TestCase):
         self.assertLess(high.index("Green Bowl"), high.index("Burger Spot"))
         find_place.assert_not_called()
 
+    def test_rerank_uses_saved_like_state_instead_of_cached_feedback(self):
+        make_restaurant("2", "Green Bowl", cuisine="Salads")
+        feedback_url = reverse("search:pick_feedback", args=["2"])
+        checkin_url = reverse("accounts:quick_checkin")
+        rerank_url = reverse("search:rerank_top_picks")
+        for cached_value, liked, kind in ((0, True, "mood"), (1, False, "energy")):
+            with self.subTest(liked=liked):
+                self.pool[1]["feedback"] = cached_value
+                self._seed_pool()
+                feedback = self.client.post(
+                    feedback_url, {"value": "like"}, HTTP_ACCEPT="application/json"
+                )
+                self.assertEqual(feedback.json()["liked"], liked)
+                checkin = self.client.post(
+                    checkin_url,
+                    {"kind": kind, "value": 5},
+                    HTTP_ACCEPT="application/json",
+                )
+                self.assertEqual(checkin.status_code, 200)
+                html = self.client.get(rerank_url).json()["html"]
+                card = html.split('id="pick-2"', 1)[1].split("</article>", 1)[0]
+                pressed = str(liked).lower()
+                self.assertIn(f'aria-pressed="{pressed}"', card)
+                self.assertEqual("is-active" in card, liked)
+
     @patch("search.views.enrich_place_id")
     @patch("search.views._top_picks")
     def test_rerank_rebuilds_pool_on_cache_miss(self, top_picks, find_place):
