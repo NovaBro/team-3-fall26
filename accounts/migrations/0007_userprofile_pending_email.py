@@ -6,13 +6,17 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('accounts', '0006_moodlog_optional_fields'),
+        ("accounts", "0006_moodlog_optional_fields"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='userprofile',
-            name='pending_email',
-            field=models.EmailField(blank=True, help_text='New email awaiting confirmation; User.email stays until verified.', max_length=254),
+            model_name="userprofile",
+            name="pending_email",
+            field=models.EmailField(
+                blank=True,
+                help_text="New email awaiting confirmation; User.email stays until verified.",
+                max_length=254,
+            ),
         ),
     ]

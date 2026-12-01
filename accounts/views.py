@@ -119,11 +119,7 @@ def verify_email(request, uidb64, token):
     pending = (profile.pending_email or "").strip()
     if pending:
         # Email-change confirmation (#188). Never auto-login.
-        if (
-            User.objects.filter(email__iexact=pending)
-            .exclude(pk=user.pk)
-            .exists()
-        ):
+        if User.objects.filter(email__iexact=pending).exclude(pk=user.pk).exists():
             profile.pending_email = ""
             profile.save(update_fields=["pending_email"])
             messages.error(
