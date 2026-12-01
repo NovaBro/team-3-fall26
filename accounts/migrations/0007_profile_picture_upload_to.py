@@ -7,13 +7,15 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('accounts', '0006_moodlog_optional_fields'),
+        ("accounts", "0006_moodlog_optional_fields"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='userprofile',
-            name='picture',
-            field=models.ImageField(blank=True, upload_to=accounts.models.profile_picture_upload_to),
+            model_name="userprofile",
+            name="picture",
+            field=models.ImageField(
+                blank=True, upload_to=accounts.models.profile_picture_upload_to
+            ),
         ),
     ]
