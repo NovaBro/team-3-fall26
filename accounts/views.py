@@ -22,7 +22,7 @@ from accounts.checkin import FIELDS as CHECKIN_FIELDS
 from accounts.checkin import picker_context, save_today
 from accounts.forms import MoodLogForm, SignupForm, UserProfileForm
 from accounts.models import MoodLog, UserProfile
-from accounts.mood import today_ny, upsert_today_mood
+from accounts.mood import NYC_TZ, today_ny, upsert_today_mood
 from accounts.tokens import email_verification_token
 from community.models import (
     RecommendationFeedback,
@@ -282,6 +282,7 @@ def profile(request):
             "mood_form": mood_form,
             "edit_log_id": edit_log_id,
             "mood_history": mood_history,
+            "checkin_timezone": NYC_TZ,
             "today_mood": today_mood,
             "wide_fields": WIDE_FIELDS,
             "food_fields": FOOD_FIELDS,
