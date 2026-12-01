@@ -108,18 +108,38 @@ class SignupTests(TestCase):
         verify_response = self.client.get(
             reverse("accounts:verify_email", args=[uid, token])
         )
-        self.assertRedirects(verify_response, reverse("accounts:profile"))
+        # Verify activates the account but does not start a session (#187).
+        self.assertRedirects(verify_response, reverse("accounts:login"))
         user.refresh_from_db()
         self.assertTrue(user.is_active)
-        self.assertIn("_auth_user_id", self.client.session)
+        self.assertNotIn("_auth_user_id", self.client.session)
 
-        self.client.logout()
         login_response = self.client.post(
             reverse("accounts:login"),
             {"username": "foodie", "password": VALID_PASSWORD},
         )
         self.assertRedirects(login_response, reverse("accounts:profile"))
         self.assertIn("_auth_user_id", self.client.session)
+
+    def test_unverified_login_does_not_reveal_password_correctness(self):
+        User.objects.create_user(
+            "foodie", "foodie@example.com", VALID_PASSWORD, is_active=False
+        )
+        wrong = self.client.post(
+            reverse("accounts:login"),
+            {"username": "foodie", "password": "wrong-password"},
+        )
+        right = self.client.post(
+            reverse("accounts:login"),
+            {"username": "foodie", "password": VALID_PASSWORD},
+        )
+        self.assertEqual(wrong.status_code, 200)
+        self.assertEqual(right.status_code, 200)
+        generic = "Please enter a correct username and password."
+        self.assertContains(wrong, generic)
+        self.assertContains(right, generic)
+        self.assertNotContains(right, "confirm your email")
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_verify_link_cannot_be_reused_as_a_password_reset_token(self):
         user = User.objects.create_user(

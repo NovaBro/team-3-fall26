@@ -1,6 +1,6 @@
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth import login, logout
+from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
@@ -104,18 +104,16 @@ def verify_email(request, uidb64, token):
         return redirect("accounts:login")
 
     if user.is_active:
-        # Already confirmed (link opened twice): don't hand out a fresh
-        # session on every replay, just send them to log in normally.
+        # Already confirmed (link opened twice): send them to log in normally.
         messages.info(request, "This account is already confirmed. Please log in.")
         return redirect("accounts:login")
 
+    # Activate only — do not auto-login. The clicker owns the mailbox, not
+    # necessarily the password chosen at signup (Testing Party #187).
     user.is_active = True
     user.save(update_fields=["is_active"])
-    login(
-        request, user, backend="django.contrib.auth.backends.AllowAllUsersModelBackend"
-    )
-    messages.success(request, "Email confirmed. Welcome!")
-    return redirect("accounts:profile")
+    messages.success(request, "Email confirmed. Please log in.")
+    return redirect("accounts:login")
 
 
 @require_POST
