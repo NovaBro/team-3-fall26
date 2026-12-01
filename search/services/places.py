@@ -22,8 +22,12 @@ from django.utils.dateparse import parse_datetime
 
 from community.keys import GOOGLE, google_key
 from community.models import PlaceEnrichment, PlaceReview, Restaurant
-from restaurants.boroughs import address_component, borough_for_place
-from restaurants.boroughs import zip_from_address
+from restaurants.boroughs import (
+    address_component,
+    borough_for_place,
+    state_zip_from_address,
+    zip_from_address,
+)
 from restaurants.cuisines import cuisine_for_types
 
 PLACES_BASE_URL = "https://places.googleapis.com/v1"
@@ -242,7 +246,12 @@ def restaurant_fields(details):
     location = details.get("location") or {}
     components = details.get("addressComponents") or []
     address = details.get("formattedAddress", "") or ""
-    zipcode = address_component(components, "postal_code") or zip_from_address(address)
+    state, address_zip = state_zip_from_address(address)
+    zipcode = (
+        address_component(components, "postal_code")
+        or address_zip
+        or zip_from_address(address)
+    )
     street = (
         " ".join(
             part
@@ -259,7 +268,7 @@ def restaurant_fields(details):
         "address": address[:512],
         "street": street[:255],
         "zipcode": zipcode[:10],
-        "boro": borough_for_place(components, zipcode),
+        "boro": borough_for_place(components, zipcode) if state in ("", "NY") else "",
         "cuisine": cuisine_for_types(
             details.get("primaryType", ""), details.get("types") or ()
         ),
@@ -291,6 +300,10 @@ def save_restaurant(details):
     for name, value in fields.items():
         if value not in ("", None) or getattr(restaurant, name) in ("", None):
             setattr(restaurant, name, value)
+    state, _ = state_zip_from_address(fields["address"])
+    if state and state != "NY":
+        restaurant.boro = ""
+        restaurant.active = False
     restaurant.save()
     return restaurant
 
