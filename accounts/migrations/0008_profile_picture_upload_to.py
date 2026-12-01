@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("accounts", "0006_moodlog_optional_fields"),
+        ("accounts", "0007_userprofile_pending_email"),
     ]
 
     operations = [

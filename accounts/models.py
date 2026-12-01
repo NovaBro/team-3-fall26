@@ -42,6 +42,10 @@ class UserProfile(models.Model):
     )
     name = models.CharField(max_length=100, blank=True)
     picture = models.ImageField(upload_to=profile_picture_upload_to, blank=True)
+    pending_email = models.EmailField(
+        blank=True,
+        help_text="New email awaiting confirmation; User.email stays until verified.",
+    )
     phone_number = models.CharField(
         max_length=20, blank=True, validators=[phone_validator]
     )

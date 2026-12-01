@@ -100,13 +100,12 @@ def _food_labels(value):
 
 
 class LoginForm(AuthenticationForm):
-    error_messages = {
-        **AuthenticationForm.error_messages,
-        "inactive": (
-            "Please confirm your email before logging in — "
-            "check your inbox for the link."
-        ),
-    }
+    """Login form.
+
+    Intentionally uses the default invalid-login message for inactive
+    accounts too (no custom ``inactive`` copy). A distinct "confirm your
+    email" error would reveal that the password was correct (#210).
+    """
 
 
 class SignupForm(UserCreationForm):

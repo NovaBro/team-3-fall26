@@ -108,18 +108,38 @@ class SignupTests(TestCase):
         verify_response = self.client.get(
             reverse("accounts:verify_email", args=[uid, token])
         )
-        self.assertRedirects(verify_response, reverse("accounts:profile"))
+        # Verify activates the account but does not start a session (#187).
+        self.assertRedirects(verify_response, reverse("accounts:login"))
         user.refresh_from_db()
         self.assertTrue(user.is_active)
-        self.assertIn("_auth_user_id", self.client.session)
+        self.assertNotIn("_auth_user_id", self.client.session)
 
-        self.client.logout()
         login_response = self.client.post(
             reverse("accounts:login"),
             {"username": "foodie", "password": VALID_PASSWORD},
         )
         self.assertRedirects(login_response, reverse("accounts:profile"))
         self.assertIn("_auth_user_id", self.client.session)
+
+    def test_unverified_login_does_not_reveal_password_correctness(self):
+        User.objects.create_user(
+            "foodie", "foodie@example.com", VALID_PASSWORD, is_active=False
+        )
+        wrong = self.client.post(
+            reverse("accounts:login"),
+            {"username": "foodie", "password": "wrong-password"},
+        )
+        right = self.client.post(
+            reverse("accounts:login"),
+            {"username": "foodie", "password": VALID_PASSWORD},
+        )
+        self.assertEqual(wrong.status_code, 200)
+        self.assertEqual(right.status_code, 200)
+        generic = "Please enter a correct username and password."
+        self.assertContains(wrong, generic)
+        self.assertContains(right, generic)
+        self.assertNotContains(right, "confirm your email")
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_verify_link_cannot_be_reused_as_a_password_reset_token(self):
         user = User.objects.create_user(
@@ -291,7 +311,9 @@ class ProfileTests(TestCase):
         self.assertEqual((self.user.first_name, self.user.last_name), ("Sam", "Rivera"))
         self.assertEqual(profile.name, "Sam Rivera")
         self.user.refresh_from_db()
-        self.assertEqual(self.user.email, "sam@example.com")
+        # Email change stays pending until the confirm link is clicked (#188).
+        self.assertEqual(self.user.email, "")
+        self.assertEqual(profile.pending_email, "sam@example.com")
         self.assertEqual(profile.home_address, "123 Main St, Brooklyn, NY")
         self.assertEqual(profile.age, 28)
         self.assertEqual(profile.gender, "non-binary")
@@ -302,6 +324,100 @@ class ProfileTests(TestCase):
         self.assertEqual(profile.favorite_foods, "Pizza, Dumplings")
         self.assertEqual(profile.phone_number, "(212) 555-0100")
         self.assertTrue(profile.promo_opt_in)
+
+    def test_email_change_requires_confirmation(self):
+        self.user.email = "old@example.com"
+        self.user.save(update_fields=["email"])
+        UserProfile.objects.create(user=self.user, name="Sam")
+
+        response = self.client.post(
+            reverse("accounts:profile"),
+            {
+                "action": "save_fixed",
+                "name": "Sam",
+                "email": "new@example.com",
+            },
+        )
+        self.assertRedirects(response, reverse("accounts:profile"))
+        self.user.refresh_from_db()
+        profile = UserProfile.objects.get(user=self.user)
+        self.assertEqual(self.user.email, "old@example.com")
+        self.assertEqual(profile.pending_email, "new@example.com")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["new@example.com"])
+
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        uid = urlsafe_base64_encode(force_bytes(self.user.pk))
+        token = email_verification_token.make_token(self.user)
+        self.client.logout()
+        confirm = self.client.get(reverse("accounts:verify_email", args=[uid, token]))
+        self.assertRedirects(confirm, reverse("accounts:login"))
+        self.user.refresh_from_db()
+        profile.refresh_from_db()
+        self.assertEqual(self.user.email, "new@example.com")
+        self.assertEqual(profile.pending_email, "")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_pending_email_cancelled_if_address_taken_before_confirm(self):
+        self.user.email = "old@example.com"
+        self.user.save(update_fields=["email"])
+        UserProfile.objects.create(
+            user=self.user, name="Sam", pending_email="taken@example.com"
+        )
+        User.objects.create_user("other", "taken@example.com", VALID_PASSWORD)
+
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        uid = urlsafe_base64_encode(force_bytes(self.user.pk))
+        token = email_verification_token.make_token(self.user)
+        self.client.logout()
+        response = self.client.get(reverse("accounts:verify_email", args=[uid, token]))
+        self.assertRedirects(response, reverse("accounts:login"))
+        self.user.refresh_from_db()
+        profile = UserProfile.objects.get(user=self.user)
+        self.assertEqual(self.user.email, "old@example.com")
+        self.assertEqual(profile.pending_email, "")
+
+    def test_clearing_email_updates_immediately_without_pending(self):
+        self.user.email = "old@example.com"
+        self.user.save(update_fields=["email"])
+        UserProfile.objects.create(
+            user=self.user, name="Sam", pending_email="stale@example.com"
+        )
+        response = self.client.post(
+            reverse("accounts:profile"),
+            {"action": "save_fixed", "name": "Sam", "email": ""},
+        )
+        self.assertRedirects(response, reverse("accounts:profile"))
+        self.user.refresh_from_db()
+        profile = UserProfile.objects.get(user=self.user)
+        self.assertEqual(self.user.email, "")
+        self.assertEqual(profile.pending_email, "")
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_active_user_verify_without_pending_stays_logged_out(self):
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        uid = urlsafe_base64_encode(force_bytes(self.user.pk))
+        token = email_verification_token.make_token(self.user)
+        self.client.logout()
+        response = self.client.get(reverse("accounts:verify_email", args=[uid, token]))
+        self.assertRedirects(response, reverse("accounts:login"))
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_profile_shows_pending_email_note(self):
+        self.user.email = "old@example.com"
+        self.user.save(update_fields=["email"])
+        UserProfile.objects.create(
+            user=self.user, name="Sam", pending_email="new@example.com"
+        )
+        response = self.client.get(reverse("accounts:profile"))
+        self.assertContains(response, "Pending confirmation: new@example.com")
+        self.assertContains(response, "old@example.com")
 
     def test_promo_opt_in_defaults_off_and_is_not_required(self):
         response = self.client.post(

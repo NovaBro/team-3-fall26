@@ -27,18 +27,37 @@ PHOTO_MAX_BYTES = 8 * 1024 * 1024
 
 
 def _subject(kind, key, name="", address=""):
+    """Get or create a subject for authenticated writes.
+
+    Name/address are only applied on *create*. Clients cannot rename an
+    existing place by posting new values (Testing Party #175).
+    """
     if kind not in KINDS or not key:
         raise Http404("Unknown place")
-    subject, created = CommunitySubject.objects.get_or_create(
+    subject, _created = CommunitySubject.objects.get_or_create(
         kind=kind,
         key=key,
         defaults={"name": (name or "")[:255], "address": (address or "")[:512]},
     )
-    if not created and name and subject.name != name:
-        subject.name = name[:255]
-        subject.address = (address or "")[:512]
-        subject.save(update_fields=["name", "address"])
     return subject
+
+
+def _empty_panel_payload(request, kind, key):
+    """Public panel for a place with no CommunitySubject row yet — no DB write."""
+    return {
+        "kind": kind,
+        "key": key,
+        "name": "",
+        "address": "",
+        "authenticated": request.user.is_authenticated,
+        "login_url": reverse("accounts:login"),
+        "user_rating": None,
+        "average_rating": None,
+        "rating_count": 0,
+        "comments": [],
+        "photos": [],
+        "google": _google_payload(kind, key),
+    }
 
 
 def _author_labels(user_ids):
@@ -195,12 +214,12 @@ def panel_payload(request, subject):
 
 @require_GET
 def detail(request, kind, key):
-    subject = _subject(
-        kind,
-        key,
-        name=request.GET.get("name", ""),
-        address=request.GET.get("address", ""),
-    )
+    if kind not in KINDS or not key:
+        raise Http404("Unknown place")
+    subject = CommunitySubject.objects.filter(kind=kind, key=key).first()
+    if subject is None:
+        # Read-only: never create or rename from GET query params (#175).
+        return JsonResponse(_empty_panel_payload(request, kind, key))
     return JsonResponse(panel_payload(request, subject))
 
 

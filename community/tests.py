@@ -16,6 +16,7 @@ from community.keys import (
     grocery_key,
 )
 from community.models import (
+    CommunitySubject,
     PlaceEnrichment,
     PlaceReview,
     UserComment,
@@ -215,6 +216,56 @@ class CommunityPanelTests(TestCase):
             reverse("community:detail", kwargs={"kind": "not-a-pin", "key": "x"})
         )
         self.assertEqual(response.status_code, 404)
+
+    def test_signed_out_get_does_not_create_or_rename_subject(self):
+        fake_key = "zz-tester-probe|none|00000"
+        url = reverse("community:detail", kwargs={"kind": GROCERY, "key": fake_key})
+        response = self.client.get(
+            url,
+            {
+                "name": "Renamed By Anyone (signed out)",
+                "address": "Anywhere",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["name"], "")
+        self.assertEqual(payload["address"], "")
+        self.assertFalse(
+            CommunitySubject.objects.filter(kind=GROCERY, key=fake_key).exists()
+        )
+
+        # Existing subject must not be renamed via GET either.
+        CommunitySubject.objects.create(
+            kind=self.kind, key=self.key, name="Joe's Pizza", address="1 Main St"
+        )
+        renamed = self.client.get(
+            self._detail(),
+            {"name": "Hacked Name", "address": "Nowhere"},
+        )
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.json()["name"], "Joe's Pizza")
+        subject = CommunitySubject.objects.get(kind=self.kind, key=self.key)
+        self.assertEqual(subject.name, "Joe's Pizza")
+        self.assertEqual(subject.address, "1 Main St")
+
+    def test_authenticated_post_does_not_rename_existing_subject(self):
+        CommunitySubject.objects.create(
+            kind=self.kind, key=self.key, name="Joe's Pizza", address="1 Main St"
+        )
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("community:rate", kwargs={"kind": self.kind, "key": self.key}),
+            {
+                "rating": "5",
+                "name": "Hacked Name",
+                "address": "Nowhere",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        subject = CommunitySubject.objects.get(kind=self.kind, key=self.key)
+        self.assertEqual(subject.name, "Joe's Pizza")
+        self.assertEqual(subject.address, "1 Main St")
 
     def test_market_and_grocery_google_payload(self):
         market_key = farmers_market_key(2026, "Union Square", "E 17th St")

@@ -124,12 +124,9 @@ DATABASE_ROUTERS = ["nycfood.routers.UsersRouter", "community.router.CommunityRo
 # on the signup form (enforced by UserCreationForm).
 AUTH_PASSWORD_VALIDATORS = []
 
-# The default ModelBackend silently refuses to authenticate an inactive user,
-# which means our own "please confirm your email" message on LoginForm never
-# gets a chance to show (it falls back to Django's generic bad-login error
-# instead). AllowAllUsersModelBackend authenticates regardless of is_active
-# and leaves that check to the login form, where our message lives.
-AUTHENTICATION_BACKENDS = ["django.contrib.auth.backends.AllowAllUsersModelBackend"]
+# Default ModelBackend: inactive (unverified) users get the same generic
+# invalid-login error as a wrong password, so login is not a password oracle
+# for unverified accounts (Testing Party #210).
 
 
 # Internationalization
