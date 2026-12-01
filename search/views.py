@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib import messages
+from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
@@ -1406,12 +1407,18 @@ def restaurant_what_to_order(request, place_id):
     return render(request, "search/_what_to_order.html", {"result": result})
 
 
+@staff_member_required
 @require_POST
 def refresh_place(request, place_id):
+    """Staff-only Google Places refresh (Testing Party #176).
+
+    Anonymous callers used to hit this and bill the Places API. Keep the
+    endpoint for admins, but never echo raw API error text to the page.
+    """
     try:
         enrich_place_id(place_id)
-    except PlacesAPIError as exc:
-        messages.error(request, f"Could not fetch Google data: {exc}")
+    except PlacesAPIError:
+        messages.error(request, "Couldn't refresh this place right now.")
     else:
         messages.success(request, "Google data updated.")
     return redirect("search:restaurant_detail", place_id=place_id)

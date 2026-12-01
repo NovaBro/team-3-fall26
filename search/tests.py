@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
@@ -399,20 +400,48 @@ class RestaurantDetailGoogleTests(TestCase):
         self.assertNotContains(response, "No Google data stored yet")
         self.assertNotContains(response, "Get Google data")
 
+    def test_refresh_requires_staff(self):
+        # Testing Party #176: anonymous / non-staff must not bill Places.
+        url = reverse("search:refresh_place", args=["1"])
+        anon = self.client.post(url)
+        self.assertEqual(anon.status_code, 302)
+        self.assertIn("/login", anon.url)
+
+        user = User.objects.create_user("foodie", password="sTr0ngPass!2026x")
+        self.client.force_login(user)
+        non_staff = self.client.post(url)
+        self.assertEqual(non_staff.status_code, 302)
+        self.assertTrue(
+            non_staff.url.startswith("/login") or non_staff.url.startswith("/admin")
+        )
+
     @patch("search.views.enrich_place_id")
-    def test_refresh_post_enriches_and_redirects(self, enrich):
+    def test_staff_refresh_enriches_and_redirects(self, enrich):
+        staff = User.objects.create_user(
+            "admin", password="sTr0ngPass!2026x", is_staff=True
+        )
+        self.client.force_login(staff)
         response = self.client.post(reverse("search:refresh_place", args=["1"]))
         self.assertRedirects(response, reverse("search:restaurant_detail", args=["1"]))
         enrich.assert_called_once_with("1")
 
-    @patch("search.views.enrich_place_id", side_effect=PlacesAPIError("boom"))
-    def test_refresh_post_reports_error(self, enrich):
+    @patch("search.views.enrich_place_id", side_effect=PlacesAPIError("secret boom"))
+    def test_staff_refresh_hides_raw_api_error(self, enrich):
+        staff = User.objects.create_user(
+            "admin", password="sTr0ngPass!2026x", is_staff=True
+        )
+        self.client.force_login(staff)
         response = self.client.post(
             reverse("search:refresh_place", args=["1"]), follow=True
         )
-        self.assertContains(response, "Could not fetch Google data")
+        self.assertContains(response, "refresh this place right now")
+        self.assertNotContains(response, "secret boom")
 
     def test_refresh_get_not_allowed(self):
+        staff = User.objects.create_user(
+            "admin", password="sTr0ngPass!2026x", is_staff=True
+        )
+        self.client.force_login(staff)
         response = self.client.get(reverse("search:refresh_place", args=["1"]))
         self.assertEqual(response.status_code, 405)
 
