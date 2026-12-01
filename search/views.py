@@ -1044,6 +1044,12 @@ def rerank_top_picks(request):
         # Cold cache: rebuild once via the full path, then reload.
         _top_picks(request, count=3, boro=selected_boro)
         pool = _load_top_picks_pool(user_id, selected_boro, seed)
+    # Drop places marked Not interested since the pool was cached (#211).
+    prefs = _feedback_prefs(request)
+    hidden = prefs.hidden if prefs is not None else set()
+    if pool and hidden:
+        pool = [pick for pick in pool if pick.get("place_id") not in hidden]
+        _store_top_picks_pool(user_id, selected_boro, seed, pool)
     today_mood = _mood_check_in_for(request)
     user_coords = user_latlng(request.user)
     user_lat = user_coords[0] if user_coords else None
@@ -1367,6 +1373,22 @@ def pick_feedback(request, place_id):
                 "cuisine": restaurant.cuisine or "",
             },
         )
+    # Keep the mood-rerank cache in sync with Not interested (#211).
+    if saved == RecommendationFeedback.NOT_INTERESTED or (
+        existing is not None and existing.value == RecommendationFeedback.NOT_INTERESTED
+    ):
+        selected_boro = request.POST.get("boro", "").strip()
+        seed = _ranking_seed(request, selected_boro)
+        pool = _load_top_picks_pool(request.user.pk, selected_boro, seed)
+        if pool:
+            cleaned = [pick for pick in pool if pick.get("place_id") != place_id]
+            if saved == RecommendationFeedback.NOT_INTERESTED:
+                _store_top_picks_pool(request.user.pk, selected_boro, seed, cleaned)
+            else:
+                # Undo: invalidate so the next full/rerank rebuild can include it.
+                cache.delete(
+                    _top_picks_pool_cache_key(request.user.pk, selected_boro, seed)
+                )
     if request.headers.get("Accept", "").startswith("application/json"):
         # The heart and the Top picks buttons save in the background (no
         # reload); the new choice shapes Top picks on the next visit.

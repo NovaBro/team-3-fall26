@@ -661,6 +661,8 @@
     return wrap;
   }
 
+  const COMMUNITY_PHOTO_MAX_BYTES = 8 * 1024 * 1024; // match community.views.PHOTO_MAX_BYTES
+
   async function postCommunity(point, action, formData, options = {}) {
     formData.set("name", point.name || "");
     formData.set("address", point.address || "");
@@ -679,7 +681,25 @@
         showCommunityMessage("Log in to post.");
         return null;
       }
-      const payload = await response.json();
+      // nginx 413 has no JSON body (Testing Party #177).
+      if (response.status === 413) {
+        if (panel) {
+          addText(
+            panel,
+            "p",
+            "community-error",
+            "Photo is too large (max 8 MB). Nothing else was saved — try a smaller image."
+          );
+        }
+        return null;
+      }
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch (_parseError) {
+        if (panel) addText(panel, "p", "community-error", "Could not save.");
+        return null;
+      }
       if (!response.ok) {
         if (panel) addText(panel, "p", "community-error", payload.error || "Could not save.");
         return null;
@@ -696,39 +716,74 @@
     const ratingInput = form.querySelector('input[name="rating"]:checked');
     if (!ratingInput) return;
 
-    const panel = panelElement();
-    const ratingData = new FormData();
-    ratingData.set("rating", ratingInput.value);
-    let payload = await postCommunity(point, "rating", ratingData, { deferRender: true });
-    if (!payload) return;
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit && submit.dataset.busy === "1") return; // Testing Party #178
+    if (submit) {
+      submit.dataset.busy = "1";
+      submit.disabled = true;
+    }
 
+    const panel = panelElement();
     const text = (form.querySelector('textarea[name="text"]')?.value || "").trim();
     const photo = form.querySelector('input[name="photo"]')?.files?.[0];
-    let createdCommentId = null;
-    if (text) {
-      const commentData = new FormData();
-      commentData.set("text", text);
-      const next = await postCommunity(point, "comment", commentData, {
-        deferRender: true,
-      });
-      if (!next) return;
-      payload = next;
-      createdCommentId = payload.created_comment_id || null;
+
+    // Validate photo before saving rating/comment so a failed upload can't half-save (#177).
+    if (photo && photo.size > COMMUNITY_PHOTO_MAX_BYTES) {
+      if (panel) {
+        addText(
+          panel,
+          "p",
+          "community-error",
+          "Photo must be 8 MB or smaller. Try a smaller image."
+        );
+      }
+      if (submit) {
+        submit.dataset.busy = "0";
+        submit.disabled = !form.querySelector('input[name="rating"]:checked');
+      }
+      return;
     }
 
-    if (photo) {
-      const photoData = new FormData();
-      photoData.set("photo", photo);
-      if (createdCommentId) photoData.set("comment_id", String(createdCommentId));
-      const next = await postCommunity(point, "photo", photoData, {
-        deferRender: true,
-      });
-      if (!next) return;
-      payload = next;
-    }
+    try {
+      const ratingData = new FormData();
+      ratingData.set("rating", ratingInput.value);
+      let payload = await postCommunity(point, "rating", ratingData, { deferRender: true });
+      if (!payload) return;
 
-    renderPanel(point, payload);
-    if (panel) panel.scrollIntoView({ block: "nearest" });
+      let createdCommentId = null;
+      if (text) {
+        const commentData = new FormData();
+        commentData.set("text", text);
+        const next = await postCommunity(point, "comment", commentData, {
+          deferRender: true,
+        });
+        if (!next) return;
+        payload = next;
+        createdCommentId = payload.created_comment_id || null;
+      }
+
+      if (photo) {
+        const photoData = new FormData();
+        photoData.set("photo", photo);
+        if (createdCommentId) photoData.set("comment_id", String(createdCommentId));
+        const next = await postCommunity(point, "photo", photoData, {
+          deferRender: true,
+        });
+        if (!next) return;
+        payload = next;
+      }
+
+      renderPanel(point, payload);
+      if (panel) panel.scrollIntoView({ block: "nearest" });
+    } finally {
+      if (submit) {
+        submit.dataset.busy = "0";
+        // Form may have been replaced by renderPanel; only re-enable if still in the DOM.
+        if (document.body.contains(submit)) {
+          submit.disabled = !form.querySelector('input[name="rating"]:checked');
+        }
+      }
+    }
   }
 
   function pointFromFeature(feature) {

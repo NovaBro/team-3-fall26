@@ -5,6 +5,7 @@ from io import BytesIO
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
+from django import forms
 from django.contrib.auth.models import Permission, User
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -14,7 +15,8 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from PIL import Image
 
-from accounts.models import MoodLog, UserProfile
+from accounts.forms import PROFILE_PICTURE_MAX_BYTES, UserProfileForm
+from accounts.models import MoodLog, UserProfile, profile_picture_upload_to
 from accounts.mood import latest_check_in_for, today_ny, upsert_today_mood
 from accounts.tokens import email_verification_token
 from community.models import CommunitySubject, UserComment, UserRating
@@ -27,6 +29,14 @@ def _png_upload(name="me.png"):
     buffer = io.BytesIO()
     Image.new("RGB", (4, 4)).save(buffer, "PNG")
     return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/png")
+
+
+def _image_upload(name, mode="RGB", fmt="JPEG", content_type=None):
+    buffer = io.BytesIO()
+    Image.new(mode, (8, 8), color="red").save(buffer, format=fmt)
+    if content_type is None:
+        content_type = "image/png" if fmt == "PNG" else "image/jpeg"
+    return SimpleUploadedFile(name, buffer.getvalue(), content_type=content_type)
 
 
 class SignupTests(TestCase):
@@ -479,6 +489,93 @@ class ProfileTests(TestCase):
         profile = UserProfile.objects.get(user=self.user)
         self.assertEqual(profile.name, "Sam Rivera")
         self.assertTrue(profile.picture.name.startswith("profile_pictures/"))
+
+    def test_profile_picture_strips_gps_exif(self):
+        # Testing Party #209: re-encode so EXIF (incl. GPS) is not stored publicly.
+        # Minimal JPEG with an APP1 Exif segment (GPS IFD present).
+        image_bytes = BytesIO()
+        Image.new("RGB", (8, 8), color="blue").save(image_bytes, format="JPEG")
+        jpeg = bytearray(image_bytes.getvalue())
+        # Insert a tiny APP1 Exif marker after SOI so the source file carries Exif.
+        app1 = (
+            b"\xff\xe1\x00\x1cExif\x00\x00"
+            b"MM\x00*\x00\x00\x00\x08\x00\x01\x88\x25\x00\x04\x00\x00\x00\x01"
+            b"\x00\x00\x00\x00"
+        )
+        jpeg[2:2] = app1
+        raw = bytes(jpeg)
+        self.assertIn(b"Exif", raw)
+
+        with TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                response = self.client.post(
+                    reverse("accounts:profile"),
+                    {
+                        "action": "save_fixed",
+                        "name": "Sam Rivera",
+                        "picture": SimpleUploadedFile(
+                            "geo.jpg", raw, content_type="image/jpeg"
+                        ),
+                    },
+                )
+                self.assertRedirects(response, reverse("accounts:profile"))
+                profile = UserProfile.objects.get(user=self.user)
+                self.assertTrue(profile.picture.name.startswith("profile_pictures/"))
+                # Random upload name (not the original geo.jpg).
+                self.assertNotIn("geo.jpg", profile.picture.name)
+                with profile.picture.open("rb") as stored_file:
+                    stored_bytes = stored_file.read()
+                self.assertNotIn(b"Exif", stored_bytes)
+                self.assertFalse(Image.open(BytesIO(stored_bytes)).getexif())
+
+    def test_profile_picture_rejects_oversized_upload(self):
+        # Call clean_picture directly: ImageField rejects non-images before it.
+        profile = UserProfile.objects.create(user=self.user, name="Sam")
+        form = UserProfileForm(instance=profile)
+        form.cleaned_data = {
+            "picture": SimpleUploadedFile(
+                "huge.jpg",
+                b"x" * (PROFILE_PICTURE_MAX_BYTES + 1),
+                content_type="image/jpeg",
+            )
+        }
+        with self.assertRaises(forms.ValidationError) as raised:
+            form.clean_picture()
+        self.assertIn("8 MB or smaller", raised.exception.messages[0])
+
+    def test_profile_picture_reencodes_palette_and_grayscale(self):
+        profile = UserProfile.objects.create(user=self.user, name="Sam")
+        # Palette PNG (not RGB/L) and grayscale JPEG hit the convert branches.
+        for upload in (
+            _image_upload("pal.png", mode="P", fmt="PNG", content_type="image/png"),
+            _image_upload("gray.jpg", mode="L", fmt="JPEG", content_type="image/jpeg"),
+            _image_upload("gray.png", mode="L", fmt="PNG", content_type="image/png"),
+        ):
+            form = UserProfileForm(
+                data={"name": "Sam"},
+                files={"picture": upload},
+                instance=profile,
+            )
+            self.assertTrue(form.is_valid(), form.errors)
+            cleaned = form.cleaned_data["picture"]
+            self.assertGreater(cleaned.size, 0)
+
+    def test_profile_picture_rejects_corrupt_bytes(self):
+        profile = UserProfile.objects.create(user=self.user, name="Sam")
+        form = UserProfileForm(instance=profile)
+        form.cleaned_data = {
+            "picture": SimpleUploadedFile(
+                "bad.jpg", b"not-an-image", content_type="image/jpeg"
+            )
+        }
+        with self.assertRaises(forms.ValidationError) as raised:
+            form.clean_picture()
+        self.assertIn("image file", raised.exception.messages[0].lower())
+
+    def test_profile_picture_upload_to_falls_back_extension(self):
+        path = profile_picture_upload_to(None, "selfie.bmp")
+        self.assertTrue(path.startswith("profile_pictures/"))
+        self.assertTrue(path.endswith(".jpg"))
 
     def test_invalid_age_shows_friendly_error(self):
         response = self.client.post(
