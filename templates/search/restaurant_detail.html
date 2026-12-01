@@ -89,8 +89,9 @@
         [/^Fast-food chain$/, function (m, v) { return pts(v) === "0" ? "Not a fast-food chain" : "Fast-food chain"; }, 1],
         [/^Kept between 0 and 1$/, function (m, v) { return /→\s*1(\.0+)?$/.test(v) ? "Capped at 100" : "Food type total"; }, 2],
         [/^Prior health$/, null],
-        [/^AI-estimated menu/, function () { return "Median meal calories"; }, 2, "Menu"],
-        [/^Lighter typical meal on MenuStat/, function () { return "Median meal calories"; }, 2, "Menu"],
+        // Keep kcal in the AI label; MenuStat value is a 0–1 score, not calories (#179).
+        [/^AI-estimated menu/, function (m) { return m[0].replace(/^AI-estimated menu/, "Estimated menu"); }, 2, "Menu"],
+        [/^Lighter typical meal on MenuStat/, function () { return "Menu calorie score"; }, 2, "Menu"],
         [/^(MenuStat match|Latest menu year|Qualifying meals)$/, null],
         [/^Menu nutrition$/, null],
         [/^Blend/, function () { return "Final score"; }, 3],

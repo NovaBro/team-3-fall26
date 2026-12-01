@@ -9,13 +9,14 @@ from django.test import Client, RequestFactory, TestCase
 from django.urls import reverse
 
 from accounts.checkin import save_today
+from community.models import RecommendationFeedback
 from search.recommend import mood_overlay, pick_top
 from search.views import (
     _apply_mood_overlay_to_pool,
     _ranking_seed,
     _store_top_picks_pool,
 )
-from nycfood.test_utils import ALL_DATABASES
+from nycfood.test_utils import ALL_DATABASES, make_restaurant
 
 User = get_user_model()
 
@@ -155,4 +156,23 @@ class RerankEndpointTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("html", response.json())
         top_picks.assert_called_once()
+        find_place.assert_not_called()
+
+    @patch("search.views.enrich_place_id")
+    def test_rerank_drops_not_interested_places(self, find_place):
+        # Testing Party #211: mood rerank must not revive hidden places.
+        self._seed_pool()
+        make_restaurant("1", "Burger Spot", boro="Manhattan", cuisine="Hamburgers")
+        RecommendationFeedback.objects.create(
+            user_id=self.user.pk,
+            place_id="1",
+            value=RecommendationFeedback.NOT_INTERESTED,
+            name="Burger Spot",
+            cuisine="Hamburgers",
+        )
+        save_today(self.user, "mood", 5)
+        save_today(self.user, "energy", 5)
+        html = self.client.get(reverse("search:rerank_top_picks")).json()["html"]
+        self.assertNotIn("Burger Spot", html)
+        self.assertIn("Green Bowl", html)
         find_place.assert_not_called()

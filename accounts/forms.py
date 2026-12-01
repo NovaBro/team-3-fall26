@@ -1,13 +1,19 @@
 import json
+from io import BytesIO
 
 from django import forms
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import InMemoryUploadedFile
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
+from PIL import Image, ImageOps
 
 from accounts.goal_icons import ENERGY_ICONS, MOOD_ICONS, goal_icon, icon
 from accounts.models import MoodLog, UserProfile
+
+# Phone photos are often 2–8 MB; keep under the nginx 10 MB ceiling (#177).
+PROFILE_PICTURE_MAX_BYTES = 8 * 1024 * 1024
 from search.profile_options import (
     ALLERGY_LABELS,
     ALLERGY_OPTIONS,
@@ -327,6 +333,51 @@ class UserProfileForm(forms.ModelForm):
         ):
             raise forms.ValidationError("An account with this email already exists.")
         return email
+
+    def clean_picture(self):
+        """Re-encode uploads so GPS EXIF cannot leak (#209); enforce size (#177)."""
+        picture = self.cleaned_data.get("picture")
+        if not picture or not hasattr(picture, "read"):
+            return picture
+        if getattr(picture, "size", 0) > PROFILE_PICTURE_MAX_BYTES:
+            raise forms.ValidationError(
+                "Profile picture must be 8 MB or smaller. Try a smaller photo."
+            )
+        try:
+            image = Image.open(picture)
+            image = ImageOps.exif_transpose(image)
+            # Drop all EXIF (including GPS) by saving a fresh RGB JPEG/PNG.
+            if image.mode not in ("RGB", "L"):
+                image = image.convert("RGB")
+            buffer = BytesIO()
+            fmt = "JPEG"
+            content_type = "image/jpeg"
+            name = "profile.jpg"
+            if (getattr(picture, "content_type", "") or "").endswith("png") or (
+                getattr(picture, "name", "") or ""
+            ).lower().endswith(".png"):
+                fmt = "PNG"
+                content_type = "image/png"
+                name = "profile.png"
+                if image.mode == "L":
+                    image = image.convert("RGB")
+            if fmt == "JPEG":
+                if image.mode != "RGB":
+                    image = image.convert("RGB")
+                image.save(buffer, format=fmt, quality=85)
+            else:
+                image.save(buffer, format=fmt)
+            buffer.seek(0)
+        except OSError as exc:
+            raise forms.ValidationError("Upload an image file.") from exc
+        return InMemoryUploadedFile(
+            buffer,
+            field_name="picture",
+            name=name,
+            content_type=content_type,
+            size=buffer.getbuffer().nbytes,
+            charset=None,
+        )
 
 
 class IconScaleWidget(forms.RadioSelect):

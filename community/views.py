@@ -22,6 +22,8 @@ GOOGLE_ENRICHMENT_KINDS = {GOOGLE, FARMERS_MARKET, GROCERY}
 COMMENT_LIMIT = 50
 PHOTO_LIMIT = 24
 COMMENT_MAX_LENGTH = 2000
+# Keep under nginx client_max_body_size (Testing Party #177).
+PHOTO_MAX_BYTES = 8 * 1024 * 1024
 
 
 def _subject(kind, key, name="", address=""):
@@ -331,6 +333,11 @@ def photo(request, kind, key):
     upload = request.FILES.get("photo")
     if upload is None:
         return JsonResponse({"error": "Choose an image to upload."}, status=400)
+    if getattr(upload, "size", 0) > PHOTO_MAX_BYTES:
+        return JsonResponse(
+            {"error": "Photo must be 8 MB or smaller. Try a smaller image."},
+            status=400,
+        )
     try:
         cleaned = ImageField().clean(upload)
     except ValidationError:

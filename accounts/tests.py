@@ -364,6 +364,44 @@ class ProfileTests(TestCase):
         self.assertEqual(profile.name, "Sam Rivera")
         self.assertTrue(profile.picture.name.startswith("profile_pictures/"))
 
+    def test_profile_picture_strips_gps_exif(self):
+        # Testing Party #209: re-encode so EXIF (incl. GPS) is not stored publicly.
+        # Minimal JPEG with an APP1 Exif segment (GPS IFD present).
+        image_bytes = BytesIO()
+        Image.new("RGB", (8, 8), color="blue").save(image_bytes, format="JPEG")
+        jpeg = bytearray(image_bytes.getvalue())
+        # Insert a tiny APP1 Exif marker after SOI so the source file carries Exif.
+        app1 = (
+            b"\xff\xe1\x00\x1cExif\x00\x00"
+            b"MM\x00*\x00\x00\x00\x08\x00\x01\x88\x25\x00\x04\x00\x00\x00\x01"
+            b"\x00\x00\x00\x00"
+        )
+        jpeg[2:2] = app1
+        raw = bytes(jpeg)
+        self.assertIn(b"Exif", raw)
+
+        with TemporaryDirectory() as media_root:
+            with override_settings(MEDIA_ROOT=media_root):
+                response = self.client.post(
+                    reverse("accounts:profile"),
+                    {
+                        "action": "save_fixed",
+                        "name": "Sam Rivera",
+                        "picture": SimpleUploadedFile(
+                            "geo.jpg", raw, content_type="image/jpeg"
+                        ),
+                    },
+                )
+                self.assertRedirects(response, reverse("accounts:profile"))
+                profile = UserProfile.objects.get(user=self.user)
+                self.assertTrue(profile.picture.name.startswith("profile_pictures/"))
+                # Random upload name (not the original geo.jpg).
+                self.assertNotIn("geo.jpg", profile.picture.name)
+                with profile.picture.open("rb") as stored_file:
+                    stored_bytes = stored_file.read()
+                self.assertNotIn(b"Exif", stored_bytes)
+                self.assertFalse(Image.open(BytesIO(stored_bytes)).getexif())
+
     def test_invalid_age_shows_friendly_error(self):
         response = self.client.post(
             reverse("accounts:profile"),

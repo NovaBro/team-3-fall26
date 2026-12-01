@@ -1,3 +1,6 @@
+import uuid
+from pathlib import Path
+
 from django.conf import settings
 from django.core.validators import RegexValidator
 from django.db import models
@@ -10,6 +13,14 @@ from search.profile_options import HEALTH_GOALS as GOAL_OPTIONS
 phone_validator = RegexValidator(
     r"^\+?[0-9\s\-()]{7,20}$", "Enter a valid phone number."
 )
+
+
+def profile_picture_upload_to(instance, filename):
+    """Store under a random name so original filenames (and EXIF clues) aren't public."""
+    ext = Path(filename).suffix.lower()
+    if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+        ext = ".jpg"
+    return f"profile_pictures/{uuid.uuid4().hex}{ext}"
 
 
 class UserProfile(models.Model):
@@ -30,7 +41,7 @@ class UserProfile(models.Model):
         settings.AUTH_USER_MODEL, related_name="profile", on_delete=models.CASCADE
     )
     name = models.CharField(max_length=100, blank=True)
-    picture = models.ImageField(upload_to="profile_pictures/", blank=True)
+    picture = models.ImageField(upload_to=profile_picture_upload_to, blank=True)
     phone_number = models.CharField(
         max_length=20, blank=True, validators=[phone_validator]
     )
