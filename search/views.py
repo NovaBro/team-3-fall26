@@ -966,7 +966,7 @@ def home(request):
 
 
 def _apply_mood_overlay_to_pool(pool, mood_check_in, user_lat=None, user_lng=None):
-    """Return copies of cached picks with score/tags refreshed via mood_overlay."""
+    """Refresh the cached picks' ranking score, Health+ badge and mood tags."""
     refreshed = []
     for raw in pool:
         pick = dict(raw)
@@ -983,6 +983,7 @@ def _apply_mood_overlay_to_pool(pool, mood_check_in, user_lat=None, user_lng=Non
         )
         base = float(pick.get("base_score") or 0.0)
         pick["score"] = base + delta
+        pick["health"] = round(pick["score"])
         base_tags = list(pick.get("base_reason_tags") or [])
         pick["reason_tags"] = list(dict.fromkeys([*base_tags, *mood_tags]))
         refreshed.append(pick)
