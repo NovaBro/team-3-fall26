@@ -360,6 +360,65 @@ class ProfileTests(TestCase):
         self.assertEqual(profile.pending_email, "")
         self.assertNotIn("_auth_user_id", self.client.session)
 
+    def test_pending_email_cancelled_if_address_taken_before_confirm(self):
+        self.user.email = "old@example.com"
+        self.user.save(update_fields=["email"])
+        UserProfile.objects.create(
+            user=self.user, name="Sam", pending_email="taken@example.com"
+        )
+        User.objects.create_user("other", "taken@example.com", VALID_PASSWORD)
+
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        uid = urlsafe_base64_encode(force_bytes(self.user.pk))
+        token = email_verification_token.make_token(self.user)
+        self.client.logout()
+        response = self.client.get(reverse("accounts:verify_email", args=[uid, token]))
+        self.assertRedirects(response, reverse("accounts:login"))
+        self.user.refresh_from_db()
+        profile = UserProfile.objects.get(user=self.user)
+        self.assertEqual(self.user.email, "old@example.com")
+        self.assertEqual(profile.pending_email, "")
+
+    def test_clearing_email_updates_immediately_without_pending(self):
+        self.user.email = "old@example.com"
+        self.user.save(update_fields=["email"])
+        UserProfile.objects.create(
+            user=self.user, name="Sam", pending_email="stale@example.com"
+        )
+        response = self.client.post(
+            reverse("accounts:profile"),
+            {"action": "save_fixed", "name": "Sam", "email": ""},
+        )
+        self.assertRedirects(response, reverse("accounts:profile"))
+        self.user.refresh_from_db()
+        profile = UserProfile.objects.get(user=self.user)
+        self.assertEqual(self.user.email, "")
+        self.assertEqual(profile.pending_email, "")
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_active_user_verify_without_pending_stays_logged_out(self):
+        from django.utils.encoding import force_bytes
+        from django.utils.http import urlsafe_base64_encode
+
+        uid = urlsafe_base64_encode(force_bytes(self.user.pk))
+        token = email_verification_token.make_token(self.user)
+        self.client.logout()
+        response = self.client.get(reverse("accounts:verify_email", args=[uid, token]))
+        self.assertRedirects(response, reverse("accounts:login"))
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_profile_shows_pending_email_note(self):
+        self.user.email = "old@example.com"
+        self.user.save(update_fields=["email"])
+        UserProfile.objects.create(
+            user=self.user, name="Sam", pending_email="new@example.com"
+        )
+        response = self.client.get(reverse("accounts:profile"))
+        self.assertContains(response, "Pending confirmation: new@example.com")
+        self.assertContains(response, "old@example.com")
+
     def test_promo_opt_in_defaults_off_and_is_not_required(self):
         response = self.client.post(
             reverse("accounts:profile"),
