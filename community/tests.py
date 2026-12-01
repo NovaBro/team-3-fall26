@@ -219,9 +219,7 @@ class CommunityPanelTests(TestCase):
 
     def test_signed_out_get_does_not_create_or_rename_subject(self):
         fake_key = "zz-tester-probe|none|00000"
-        url = reverse(
-            "community:detail", kwargs={"kind": GROCERY, "key": fake_key}
-        )
+        url = reverse("community:detail", kwargs={"kind": GROCERY, "key": fake_key})
         response = self.client.get(
             url,
             {
