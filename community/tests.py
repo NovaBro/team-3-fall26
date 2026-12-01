@@ -23,6 +23,7 @@ from community.models import (
     UserPhoto,
     UserRating,
 )
+from community.views import PHOTO_MAX_BYTES
 from nycfood.test_utils import ALL_DATABASES
 
 
@@ -210,6 +211,23 @@ class CommunityPanelTests(TestCase):
         self.assertTrue(saved.json()["photos"][0]["url"])
         self.assertIsNone(UserPhoto.objects.get().comment_id)
         self.assertEqual(UserPhoto.objects.count(), 1)
+
+    def test_photo_rejects_oversized_upload(self):
+        self.client.force_login(self.user)
+        url = reverse("community:photo", kwargs={"kind": self.kind, "key": self.key})
+        rejected = self.client.post(
+            url,
+            {
+                "photo": SimpleUploadedFile(
+                    "huge.png",
+                    b"x" * (PHOTO_MAX_BYTES + 1),
+                    content_type="image/png",
+                )
+            },
+        )
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("8 MB or smaller", rejected.json()["error"])
+        self.assertEqual(UserPhoto.objects.count(), 0)
 
     def test_unknown_kind_is_not_found(self):
         response = self.client.get(
