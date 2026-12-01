@@ -24,6 +24,11 @@ urlpatterns = [
         views.restaurant_what_to_order,
         name="what_to_order",
     ),
+    path(
+        "restaurant/<str:place_id>/refresh-google/",
+        views.refresh_place,
+        name="refresh_place",
+    ),
     # Tabs merged into the Find food page (issue #109); old links redirect.
     path("combined-map/", views.combined_map_redirect, name="combined_map"),
     path("farmers-markets/", views.farmers_markets_redirect),
