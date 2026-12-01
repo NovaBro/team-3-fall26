@@ -258,7 +258,8 @@
       const strong = block.querySelector(":scope > strong");
       if (strong) strong.remove();
       const firstP = block.querySelector(":scope > p");
-      block.prepend(rvHead(comment.author || "User", "Healthy Eats review", "app"));
+      const appMeta = `${comment.rating ? `<span class="rv-stars">${stars(comment.rating)}</span> · ` : ""}Healthy Eats review`;
+      block.prepend(rvHead(comment.author || "User", appMeta, "app"));
       if (firstP) firstP.after(clamp(firstP));
       block.classList.add("rv-card");
       block.dataset.src = "app";
