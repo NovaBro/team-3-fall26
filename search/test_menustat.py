@@ -115,6 +115,38 @@ class MenuStatHelperTests(TestCase):
         )
         self.assertIsNone(match_menustat_restaurant("Joe's Pizza Shop"))
 
+    def test_fuzzy_match_rejects_unrelated_independents(self):
+        """#207: short or embedded names must not borrow another chain's menu."""
+        for chain in (
+            "Joe's Crab Shack",
+            "Hardee's",
+            "Casey's General Store",
+            "Del Taco",
+        ):
+            _meal(menu_item_id=chain, restaurant=chain)
+        clear_menustat_cache()
+        for name in ("Joe's", "Dee's", "Gen", "El Rey Del Taco"):
+            with self.subTest(name=name):
+                self.assertEqual(match_menustat_restaurant_detail(name), (None, None))
+
+    def test_fuzzy_match_keeps_legitimate_partial_names(self):
+        for chain in ("Dunkin' Donuts", "The Capital Grille", "Del Taco"):
+            _meal(menu_item_id=chain, restaurant=chain)
+        clear_menustat_cache()
+        self.assertEqual(
+            match_menustat_restaurant_detail("Dunkin'"), ("Dunkin' Donuts", "prefix")
+        )
+        self.assertEqual(
+            match_menustat_restaurant_detail("Capital Grille"),
+            ("The Capital Grille", "contains"),
+        )
+        self.assertEqual(
+            match_menustat_restaurant_detail("Del Taco #123"), ("Del Taco", "prefix")
+        )
+        self.assertEqual(
+            match_menustat_restaurant_detail("DEL TACO"), ("Del Taco", "exact")
+        )
+
     def test_calorie_score_map_endpoints(self):
         self.assertAlmostEqual(calorie_score_from_median(200), 1.0)
         self.assertAlmostEqual(calorie_score_from_median(800), 0.0)

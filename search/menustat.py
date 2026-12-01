@@ -63,11 +63,36 @@ def clear_menustat_cache():
     _menustat_restaurant_index.cache_clear()
 
 
+# Tokens that carry no identity on their own ("Joe's" → "joe s", "The ...").
+_FILLER_TOKENS = frozenset({"s", "the"})
+# A Google name shorter than the chain name must carry at least this many
+# distinctive characters to stand in for it ("dunkin" → "dunkin donuts" is OK;
+# "joe s" → "joe s crab shack" is not).
+MIN_PARTIAL_MATCH_CHARS = 5
+
+
+def _contains_tokens(haystack, needle):
+    """True if ``needle``'s tokens appear as a contiguous run in ``haystack``."""
+    hay, sub = haystack.split(), needle.split()
+    size = len(sub)
+    return any(hay[i:][:size] == sub for i in range(len(hay) - size + 1))
+
+
+def _is_distinctive(key):
+    """True if ``key`` has enough non-filler characters for a partial match."""
+    chars = sum(len(tok) for tok in key.split() if tok not in _FILLER_TOKENS)
+    return chars >= MIN_PARTIAL_MATCH_CHARS
+
+
 def match_menustat_restaurant_detail(name):
     """Fuzzy-match to MenuStat; return (display_name, match_kind) or (None, None).
 
-    ``match_kind`` is ``exact``, ``prefix``, or ``contains``. Ambiguous matches
-    are rejected.
+    ``match_kind`` is ``exact``, ``prefix``, or ``contains``. Partial matches
+    compare whole words only, and a Google name shorter than the chain name
+    must be distinctive (so "Joe's" never becomes "Joe's Crab Shack", nor
+    "Gen" "Casey's General Store"). A chain name buried mid-way in a longer
+    Google name ("El Rey Del Taco") is not a match. Ambiguous matches are
+    rejected.
     """
     key = normalize_name(name)
     if not key:
@@ -75,20 +100,26 @@ def match_menustat_restaurant_detail(name):
     index = _menustat_restaurant_index()
     if key in index:
         return index[key], "exact"
+    distinctive = _is_distinctive(key)
 
     # Prefix: "mcdonalds 123" ↔ "mcdonalds", or "burger king midtown" ↔ "burger king".
+    # The reverse ("dunkin" → "dunkin donuts") needs a distinctive Google name.
     prefix_hits = [
         display
         for norm, display in index.items()
-        if norm.startswith(key + " ") or key.startswith(norm + " ")
+        if key.startswith(norm + " ") or (distinctive and norm.startswith(key + " "))
     ]
     unique_prefix = list(dict.fromkeys(prefix_hits))
     if len(unique_prefix) == 1:
         return unique_prefix[0], "prefix"
 
-    contains_hits = [
-        display for norm, display in index.items() if key in norm or norm in key
-    ]
+    # Contains: whole-word Google name inside the chain name
+    # ("capital grille" → "the capital grille").
+    contains_hits = (
+        [display for norm, display in index.items() if _contains_tokens(norm, key)]
+        if distinctive
+        else []
+    )
     unique_contains = list(dict.fromkeys(contains_hits))
     if len(unique_contains) == 1:
         return unique_contains[0], "contains"
