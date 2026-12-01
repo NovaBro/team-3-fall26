@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import RequestFactory, TestCase
+from django.test import Client, RequestFactory, TestCase
 
 from community.models import RecommendationFeedback
 from search import views
@@ -97,10 +97,23 @@ class ExplorePagesTests(TestCase):
         self.assertFalse(picks & set(page1 + page2))
         self.assertFalse(set(page1) & set(page2))
 
-    def test_page_two_without_page_one_still_works(self):
+    @patch("search.views.ensure_photos", return_value={})
+    def test_page_two_is_stable_when_opened_before_page_one(self, ensure_photos):
         page2 = self.page(2)
-        self.assertEqual(len(page2["restaurants"]), 16)
+        direct_ids = [row["place_id"] for row in page2["restaurants"]]
+        self.assertEqual(len(direct_ids), 16)
         self.assertEqual(page2["top_picks"], [])
+        ensure_photos.assert_not_called()
+
+        # Compare against a visitor who starts on the first page.
+        self.client = Client()
+        first = self.page()
+        first_ids = {row["place_id"] for row in first["restaurants"]}
+        pick_ids = {pick["place_id"] for pick in first["top_picks"]}
+        next_ids = [row["place_id"] for row in self.page(2)["restaurants"]]
+        self.assertEqual(direct_ids, next_ids)
+        self.assertFalse((first_ids | pick_ids) & set(direct_ids))
+        ensure_photos.assert_called_once()
 
 
 class ClosedPlaceTests(TestCase):

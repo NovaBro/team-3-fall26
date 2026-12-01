@@ -711,8 +711,8 @@ def _top_picks(request, count=3, boro=""):
     # With a mood check-in, rule-based scores (including mood/energy) win the
     # final order; Claude may still have shortlisted and attached ai_reason.
     if ranked_by_claude and mood_check_in is None:
-        return _attach_photos(picks[:count])
-    return _attach_photos(pick_top(picks, count))
+        return picks[:count]
+    return pick_top(picks, count)
 
 
 def _attach_photos(picks):
@@ -897,20 +897,24 @@ def home(request):
     restaurant_rows = _explore_rows(request, selected_boro)
     if selected_boro:
         restaurant_rows = restaurant_rows.filter(boro__iexact=selected_boro)
-    # Top 3 picks – only on the first page so paginated browsing stays fast.
-    # With a borough selected, the picks come from that borough. Today's picks
-    # are left out of Explore more on every page, so each page shows 16 cards
-    # with no repeats: page 1 remembers them in the session for later pages.
+    # Exclude the same picks before slicing Explore more, even when a visitor
+    # opens a later page first. Only the first page renders their cards.
     top_picks = []
     seed = _ranking_seed(request, selected_boro)
-    if _is_first_page(request.GET.get("page")):
-        top_picks = _top_picks(request, count=3, boro=selected_boro)
-        shown = [pick["place_id"] for pick in top_picks]
-        request.session[TOP_PICKS_SESSION_KEY] = {"seed": seed, "place_ids": shown}
+    first_page = _is_first_page(request.GET.get("page"))
+    saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
+    if first_page or saved.get("seed") != seed:
+        picks = _top_picks(request, count=3, boro=selected_boro)
+        excluded_ids = [pick["place_id"] for pick in picks]
+        request.session[TOP_PICKS_SESSION_KEY] = {
+            "seed": seed,
+            "place_ids": excluded_ids,
+        }
+        if first_page and picks:
+            top_picks = _attach_photos(picks)
     else:
-        saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
-        shown = saved.get("place_ids", []) if saved.get("seed") == seed else []
-    restaurant_rows = restaurant_rows.exclude(place_id__in=shown)
+        excluded_ids = saved.get("place_ids", [])
+    restaurant_rows = restaurant_rows.exclude(place_id__in=excluded_ids)
     page_obj = Paginator(restaurant_rows, 16).get_page(request.GET.get("page"))
     restaurants = list(page_obj.object_list)
     liked = set()
