@@ -44,22 +44,34 @@ WIDE_FIELDS = {
 }
 
 
-def _send_verification_email(request, user):
+def _send_verification_email(request, user, *, to_email=None, change=False):
     uid = urlsafe_base64_encode(force_bytes(user.pk))
     token = email_verification_token.make_token(user)
     verify_url = request.build_absolute_uri(
         reverse("accounts:verify_email", args=[uid, token])
     )
-    send_mail(
-        subject="Confirm your NYC Food Search account",
-        message=(
+    recipient = to_email or user.email
+    if change:
+        subject = "Confirm your new email for NYC Food Search"
+        body = (
+            f"Hi {user.username},\n\n"
+            "Confirm this address to finish changing the email on your account:\n"
+            f"{verify_url}\n\n"
+            "If you didn't request this change, you can ignore this email."
+        )
+    else:
+        subject = "Confirm your NYC Food Search account"
+        body = (
             f"Hi {user.username},\n\n"
             "Confirm your email address to finish creating your account:\n"
             f"{verify_url}\n\n"
             "If you didn't sign up for NYC Food Search, you can ignore this email."
-        ),
+        )
+    send_mail(
+        subject=subject,
+        message=body,
         from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[user.email],
+        recipient_list=[recipient],
     )
 
 
@@ -101,6 +113,26 @@ def verify_email(request, uidb64, token):
 
     if user is None or not email_verification_token.check_token(user, token):
         messages.error(request, "This verification link is invalid or has expired.")
+        return redirect("accounts:login")
+
+    profile, _created = UserProfile.objects.get_or_create(user=user)
+    pending = (profile.pending_email or "").strip()
+    if pending:
+        # Email-change confirmation (#188). Never auto-login.
+        if User.objects.filter(email__iexact=pending).exclude(pk=user.pk).exists():
+            profile.pending_email = ""
+            profile.save(update_fields=["pending_email"])
+            messages.error(
+                request,
+                "That email is already used by another account. "
+                "The pending change was cancelled.",
+            )
+            return redirect("accounts:login")
+        user.email = pending
+        user.save(update_fields=["email"])
+        profile.pending_email = ""
+        profile.save(update_fields=["pending_email"])
+        messages.success(request, "Email updated. Please log in with your account.")
         return redirect("accounts:login")
 
     if user.is_active:
@@ -208,12 +240,34 @@ def profile(request):
             if fixed_form.is_valid():
                 fixed = fixed_form.save(commit=False)
                 fixed.user = request.user
+                new_email = (fixed_form.cleaned_data.get("email") or "").strip()
+                current_email = (request.user.email or "").strip()
+                email_changed = new_email.lower() != current_email.lower()
+                if email_changed and new_email:
+                    # Keep User.email until the new address is confirmed (#188).
+                    fixed.pending_email = new_email
+                else:
+                    fixed.pending_email = ""
+                    if email_changed:
+                        request.user.email = ""
                 fixed.save()
                 request.user.first_name = fixed_form.cleaned_data.get("first_name", "")
                 request.user.last_name = fixed_form.cleaned_data.get("last_name", "")
-                request.user.email = fixed_form.cleaned_data["email"]
-                request.user.save(update_fields=["first_name", "last_name", "email"])
-                messages.success(request, "Profile updated.")
+                user_fields = ["first_name", "last_name"]
+                if email_changed and not new_email:
+                    user_fields.append("email")
+                request.user.save(update_fields=user_fields)
+                if email_changed and new_email:
+                    _send_verification_email(
+                        request, request.user, to_email=new_email, change=True
+                    )
+                    messages.success(
+                        request,
+                        "Profile updated. Confirm the new email via the link "
+                        "we just sent — your login email stays the same until then.",
+                    )
+                else:
+                    messages.success(request, "Profile updated.")
                 return redirect("accounts:profile")
             messages.error(request, "Please fix the errors below.")
     else:
