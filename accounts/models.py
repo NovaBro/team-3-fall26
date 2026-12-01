@@ -16,7 +16,7 @@ phone_validator = RegexValidator(
 
 
 def profile_picture_upload_to(instance, filename):
-    """Store under a random name so original filenames (and EXIF clues) aren't public."""
+    """Random filename so original names (and EXIF clues) aren't public."""
     ext = Path(filename).suffix.lower()
     if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
         ext = ".jpg"

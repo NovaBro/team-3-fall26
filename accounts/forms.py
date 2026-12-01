@@ -11,9 +11,6 @@ from PIL import Image, ImageOps
 
 from accounts.goal_icons import ENERGY_ICONS, MOOD_ICONS, goal_icon, icon
 from accounts.models import MoodLog, UserProfile
-
-# Phone photos are often 2–8 MB; keep under the nginx 10 MB ceiling (#177).
-PROFILE_PICTURE_MAX_BYTES = 8 * 1024 * 1024
 from search.profile_options import (
     ALLERGY_LABELS,
     ALLERGY_OPTIONS,
@@ -25,6 +22,9 @@ from search.profile_options import (
     parse_foods,
 )
 from search.recommend import bmi
+
+# Phone photos are often 2–8 MB; keep under the nginx 10 MB ceiling (#177).
+PROFILE_PICTURE_MAX_BYTES = 8 * 1024 * 1024
 
 FOOD_CHOICES_JSON = json.dumps([option.label for option in FOOD_OPTIONS])
 POPULAR_JSON = json.dumps(list(POPULAR_FOODS))
