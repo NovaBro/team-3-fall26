@@ -134,6 +134,30 @@ class CommunityPanelTests(TestCase):
         self.assertEqual(empty.status_code, 400)
         self.assertEqual(UserComment.objects.count(), 1)
 
+    def test_comment_carries_author_rating(self):
+        """Healthy Eats review rows show the author's stars (Testing Party #200)."""
+        self.client.force_login(self.user)
+        comment_url = reverse(
+            "community:comment", kwargs={"kind": self.kind, "key": self.key}
+        )
+        rate_url = reverse(
+            "community:rate", kwargs={"kind": self.kind, "key": self.key}
+        )
+        unrated = self.client.post(comment_url, {"text": "No stars yet."})
+        self.assertIsNone(unrated.json()["comments"][0]["rating"])
+
+        self.client.post(rate_url, {"rating": "2"})
+        payload = self.client.get(self._detail()).json()
+        comment = payload["comments"][0]
+        self.assertEqual(comment["rating"], 2)
+        self.assertEqual(payload["average_rating"], 2.0)
+
+        self.client.post(
+            comment_url, {"text": "Agreed!", "parent_id": str(comment["id"])}
+        )
+        reply = self.client.get(self._detail()).json()["comments"][0]["replies"][0]
+        self.assertNotIn("rating", reply)
+
     def test_reply_and_comment_photo(self):
         self.client.force_login(self.user)
         comment_url = reverse(

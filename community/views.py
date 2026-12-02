@@ -119,7 +119,9 @@ def _photo_dict(photo, labels):
     }
 
 
-def _comment_dict(comment, labels, photos_by_comment, replies_by_parent=None):
+def _comment_dict(
+    comment, labels, photos_by_comment, replies_by_parent=None, ratings_by_user=None
+):
     photos = [
         item
         for item in (
@@ -135,6 +137,9 @@ def _comment_dict(comment, labels, photos_by_comment, replies_by_parent=None):
         "created_at": comment.created_at.isoformat(),
         "photos": photos,
     }
+    if ratings_by_user is not None:
+        # The author's star rating for this place, shown on the review row (#200).
+        payload["rating"] = ratings_by_user.get(comment.user_id)
     if replies_by_parent is not None:
         payload["replies"] = [
             _comment_dict(reply, labels, photos_by_comment)
@@ -179,6 +184,11 @@ def panel_payload(request, subject):
         else:
             top_level.append(comment)
     top_level.reverse()
+    ratings_by_user = dict(
+        subject.ratings.filter(
+            user_id__in={comment.user_id for comment in top_level}
+        ).values_list("user_id", "score")
+    )
     for review_comments in comments_by_review.values():
         review_comments.reverse()
     average = stats["average"]
@@ -193,7 +203,13 @@ def panel_payload(request, subject):
         "average_rating": round(average, 1) if average is not None else None,
         "rating_count": stats["count"],
         "comments": [
-            _comment_dict(comment, labels, photos_by_comment, replies_by_parent)
+            _comment_dict(
+                comment,
+                labels,
+                photos_by_comment,
+                replies_by_parent,
+                ratings_by_user=ratings_by_user,
+            )
             for comment in top_level
         ],
         "photos": [

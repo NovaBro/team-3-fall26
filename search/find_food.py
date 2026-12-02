@@ -20,7 +20,7 @@ from community.keys import (
     grocery_key,
 )
 from community.models import PRICE_LEVEL_LABELS, Restaurant
-from restaurants.boroughs import zip_from_address
+from restaurants.boroughs import ZIP_BOROUGHS, zip_from_address
 from restaurants.diet_filters import DIETS, risky_cuisines
 from restaurants.places import (
     METERS_PER_MILE,
@@ -308,6 +308,22 @@ RESTAURANT_ROW_FIELDS = (
 )
 
 
+def _restaurant_area(area):
+    """Saved restaurants in ``area``: the stored borough, else the ZIP code.
+
+    The address is not searched for the borough name, since a street such
+    as "Manhattan Ave, Brooklyn" would match the wrong borough (#203).
+    """
+    by_zip = Q()
+    for prefixes, boro in ZIP_BOROUGHS:
+        if boro.casefold() == area.casefold():
+            for prefix in prefixes:
+                by_zip |= Q(zipcode__startswith=prefix)
+    if not by_zip:
+        return Q(boro__iexact=area)
+    return Q(boro__iexact=area) | (Q(boro="") & by_zip)
+
+
 def restaurant_rows(data):
     """Saved restaurants matching the filters, as value dicts (name order).
 
@@ -321,7 +337,7 @@ def restaurant_rows(data):
     if _areas(data):
         any_area = Q()
         for area in _areas(data):
-            any_area |= Q(boro__iexact=area) | Q(address__icontains=area)
+            any_area |= _restaurant_area(area)
         qs = qs.filter(any_area)
     if data.get("zip"):
         qs = qs.filter(zipcode__startswith=data["zip"])

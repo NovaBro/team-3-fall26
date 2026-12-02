@@ -372,6 +372,79 @@ class MenuStatTests(TestCase):
             },
         )
 
+    def _chain_menu(self):
+        """A McDonald's-like chain: light kids'/snack items and real meals."""
+        from search.models import MenuItem
+
+        rows = [
+            # name, category, calories, protein, kids_meal
+            ("Low fat strawberry yogurt", "Desserts", 50, 2, True),
+            ("Fresh apple slices", "Fried Potatoes", 15, 0, True),
+            ("Light fruit cup", "Appetizers & Sides", 60, 1, False),
+            ("Kids grilled chicken wrap", "Sandwiches", 250, 18, True),
+            ("Grilled chicken salad", "Salads", 320, 30, False),
+            ("Lean turkey sandwich", "Sandwiches", 380, 25, False),
+            ("Fresh veggie soup", "Soup", 150, 6, False),
+            ("Grilled protein bowl", "Entrees", 450, 35, False),
+            ("Fresh garden burger", "Burgers", 420, 22, False),
+            ("Light vegetable pizza", "Pizza", 300, 16, False),
+            ("Fried chicken basket", "Entrees", 900, 40, False),
+        ]
+        for name, category, calories, protein, kids in rows:
+            MenuItem.objects.create(
+                restaurant="Chain X",
+                year=2018,
+                menu_item_id=name,
+                item_name=name,
+                food_category=category,
+                calories=calories,
+                protein=protein,
+                kids_meal=kids,
+            )
+
+    def test_menustat_meals_follow_the_menustat_table_rule(self):
+        self._chain_menu()
+        with patch.object(wto, "match_menustat_restaurant", return_value="Chain X"):
+            dishes = wto.menustat_dishes("CHAIN X")
+        meals = {d.name for d in dishes if d.meal}
+        self.assertEqual(
+            meals,
+            {
+                "Grilled chicken salad",
+                "Lean turkey sandwich",
+                "Grilled protein bowl",
+                "Fresh garden burger",
+                "Light vegetable pizza",
+                "Fried chicken basket",
+            },
+        )
+
+    def test_menustat_picks_skip_kids_snacks_and_sides(self):
+        self._chain_menu()
+        with patch.object(wto, "match_menustat_restaurant", return_value="Chain X"):
+            result = wto.build("CHAIN X", None, profile(), "q", lambda: fake_encoder)
+        picked = {d.name for d in result.picks}
+        self.assertTrue(picked)
+        self.assertTrue(
+            picked
+            <= {
+                "Grilled chicken salad",
+                "Lean turkey sandwich",
+                "Grilled protein bowl",
+                "Fresh garden burger",
+                "Light vegetable pizza",
+            }
+        )
+        listed = {d.name for g in result.groups for d in g.dishes}
+        for name in (
+            "Fresh apple slices",
+            "Light fruit cup",
+            "Kids grilled chicken wrap",
+            "Fresh veggie soup",
+            "Low fat strawberry yogurt",
+        ):
+            self.assertIn(name, listed)  # still listed, just never picked
+
 
 class ViewTests(TestCase):
     databases = ALL_DATABASES
