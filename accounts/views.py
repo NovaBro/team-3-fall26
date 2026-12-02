@@ -33,6 +33,7 @@ from community.models import (
 
 MOOD_HISTORY_LIMIT = 10
 ADMIN_PAGE_SIZE = 25
+LIKED_PLACES_SHOWN = 50
 # Shown under "Food preferences" on the profile page (they shape Top picks).
 FOOD_FIELDS = ("favorite_foods", "disliked_foods", "health_goals", "allergies")
 WIDE_FIELDS = {
@@ -274,6 +275,9 @@ def profile(request):
         fixed_form = UserProfileForm(instance=instance)
         mood_form = MoodLogForm(instance=today_mood)
 
+    feedback = RecommendationFeedback.objects.filter(user_id=request.user.pk).order_by(
+        "-updated_at"
+    )
     return render(
         request,
         "accounts/profile.html",
@@ -286,39 +290,26 @@ def profile(request):
             "wide_fields": WIDE_FIELDS,
             "food_fields": FOOD_FIELDS,
             "profile": instance,
+            "liked_places": feedback.filter(value=RecommendationFeedback.LIKE)[
+                :LIKED_PLACES_SHOWN
+            ],
+            "hidden_places": feedback.filter(
+                value=RecommendationFeedback.NOT_INTERESTED
+            )[:LIKED_PLACES_SHOWN],
         },
     )
-
-
-LIKED_PLACES_SHOWN = 50
 
 
 def view_profile(request, username):
     user = get_object_or_404(User, username=username)
     profile, _created = UserProfile.objects.get_or_create(user=user)
-    # Places the user liked (Like button or heart), newest first. Only the
-    # user sees their own list; it is not shown to other people.
-    is_own = request.user.is_authenticated and request.user.pk == user.pk
-    liked_places = hidden_places = []
-    if is_own:
-        mine = RecommendationFeedback.objects.filter(user_id=user.pk).order_by(
-            "-updated_at"
-        )
-        liked_places = mine.filter(value=RecommendationFeedback.LIKE)[
-            :LIKED_PLACES_SHOWN
-        ]
-        hidden_places = mine.filter(value=RecommendationFeedback.NOT_INTERESTED)[
-            :LIKED_PLACES_SHOWN
-        ]
     return render(
         request,
         "accounts/view_profile.html",
         {
             "profile_user": user,
             "profile": profile,
-            "is_own_profile": is_own,
-            "liked_places": liked_places,
-            "hidden_places": hidden_places,
+            "is_own_profile": request.user.pk == user.pk,
         },
     )
 
@@ -339,7 +330,7 @@ def delete_liked_places(request):
         )
     else:
         messages.info(request, "No places were selected.")
-    return redirect("accounts:view_profile", username=request.user.username)
+    return redirect(reverse("accounts:profile") + "#liked-places")
 
 
 @login_required
@@ -360,7 +351,7 @@ def restore_hidden_places(request):
         )
     else:
         messages.info(request, "No places were selected.")
-    return redirect("accounts:view_profile", username=request.user.username)
+    return redirect(reverse("accounts:profile") + "#not-interested")
 
 
 @login_required

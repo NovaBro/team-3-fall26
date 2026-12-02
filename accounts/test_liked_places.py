@@ -31,7 +31,8 @@ class LikedPlacesTests(TestCase):
             cuisine="American",
             value=RecommendationFeedback.NOT_INTERESTED,
         )
-        self.url = reverse("accounts:view_profile", args=["ann"])
+        self.url = reverse("accounts:profile")
+        self.public_url = reverse("accounts:view_profile", args=["ann"])
 
     def test_owner_sees_liked_places_only(self):
         self.client.force_login(self.ann)
@@ -45,15 +46,23 @@ class LikedPlacesTests(TestCase):
 
     def test_other_people_do_not_see_the_list(self):
         self.client.force_login(self.bob)
-        html = self.client.get(self.url).content.decode()
-        self.assertNotIn("Liked places", html)
+        self.assertNotContains(self.client.get(self.public_url), "Liked places")
+        self.assertNotContains(self.client.get(self.url), "Green Leaf")
+        self.assertNotContains(self.client.get(self.url), "Skipped Diner")
         self.client.logout()
-        self.assertNotIn("Liked places", self.client.get(self.url).content.decode())
+        self.assertNotContains(self.client.get(self.public_url), "Liked places")
+        self.assertEqual(self.client.get(self.url).status_code, 302)
+
+    def test_public_profile_links_owner_to_private_lists(self):
+        self.client.force_login(self.ann)
+        response = self.client.get(self.public_url)
+        self.assertContains(response, f'href="{self.url}#liked-places"')
+        self.assertNotContains(response, "Green Leaf")
+        self.assertNotContains(response, "Skipped Diner")
 
     def test_empty_list_message(self):
         self.client.force_login(self.bob)
-        url = reverse("accounts:view_profile", args=["bob"])
-        self.assertIn("No liked places yet", self.client.get(url).content.decode())
+        self.assertContains(self.client.get(self.url), "No liked places yet")
 
 
 class DeleteLikedPlacesTests(TestCase):
@@ -86,7 +95,7 @@ class DeleteLikedPlacesTests(TestCase):
         page = self.client.post(
             self.url, {"action": "delete_selected", "place_id": ["1", "3"]}
         )
-        self.assertRedirects(page, reverse("accounts:view_profile", args=["ann"]))
+        self.assertRedirects(page, reverse("accounts:profile") + "#liked-places")
         self.assertEqual(self.likes(self.ann), {"2"})
         self.assertEqual(self.likes(self.bob), {"1"})  # other users untouched
 
@@ -113,9 +122,7 @@ class DeleteLikedPlacesTests(TestCase):
 
     def test_profile_has_checkboxes_and_buttons(self):
         self.client.force_login(self.ann)
-        html = self.client.get(
-            reverse("accounts:view_profile", args=["ann"])
-        ).content.decode()
+        html = self.client.get(reverse("accounts:profile")).content.decode()
         start, end = html.index("Liked places"), html.index("<h2>Not interested")
         liked = html[start:end]
         self.assertEqual(liked.count('type="checkbox" name="place_id"'), 3)
@@ -146,16 +153,17 @@ class HiddenPlacesTests(TestCase):
         )
 
     def test_profile_lists_hidden_places_below_likes(self):
-        html = self.client.get(
-            reverse("accounts:view_profile", args=["ann"])
-        ).content.decode()
+        html = self.client.get(reverse("accounts:profile")).content.decode()
         self.assertLess(html.index("Liked places"), html.index("Not interested"))
         self.assertIn("Skip 5", html)
         self.assertIn("Show all again", html)
         self.assertIn("btn--danger", html)
 
     def test_show_selected_again(self):
-        self.client.post(self.url, {"action": "show_selected", "place_id": ["5"]})
+        page = self.client.post(
+            self.url, {"action": "show_selected", "place_id": ["5"]}
+        )
+        self.assertRedirects(page, reverse("accounts:profile") + "#not-interested")
         self.assertEqual(self.hidden(), {"6"})
 
     def test_show_all_again_keeps_likes(self):
