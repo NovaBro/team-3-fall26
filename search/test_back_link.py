@@ -57,6 +57,30 @@ class BackLinkTests(TestCase):
         html = self.get("?from=home&boro=Queens&page=2")
         self.assertIn('href="/?boro=Queens&amp;page=2">&larr; Back to Top picks', html)
 
+    def test_search_panel_keeps_the_home_borough_and_page(self):
+        response = self.client.get(
+            reverse("search:index"),
+            {
+                "focus": "google:55",
+                "from": "home",
+                "home_boro": "Queens",
+                "home_page": 2,
+            },
+        )
+        self.assertContains(response, 'data-home-url="/?boro=Queens&amp;page=2"')
+        self.assertContains(response, "Back to Top picks")
+
+    def test_scoring_opened_from_the_home_focus_returns_to_home(self):
+        search_path = "/search/?from=home&home_boro=Queens&home_page=2&q=Leaf"
+        for referral in (
+            {"data": {"back": search_path}},
+            {"HTTP_REFERER": f"http://testserver{search_path}"},
+        ):
+            with self.subTest(referral=referral):
+                response = self.client.get(self.url, **referral)
+                self.assertEqual(response.context["back_url"], "/?boro=Queens&page=2")
+                self.assertEqual(response.context["back_label"], "Back to Top picks")
+
     def test_top_picks_links_carry_from_home(self):
         with patch("search.views._top_picks", return_value=[]):
             html = self.client.get(reverse("search:home")).content.decode()

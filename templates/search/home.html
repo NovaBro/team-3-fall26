@@ -377,11 +377,18 @@
     document.addEventListener("click", function (e) {
       var a = e.target.closest && e.target.closest(".top-pick-card h3 a[href*='/restaurant/'], .restaurant-card h2 a[href*='/restaurant/']" /* step208 */);
       if (!a || e.metaKey || e.ctrlKey) return;
-      var m = a.getAttribute("href").match(/\/restaurant\/([^/?]+)/);
+      var detail = new URL(a.href, location.origin);
+      var m = detail.pathname.match(/\/restaurant\/([^/?]+)/);
       if (!m) return;
       e.preventDefault();
-      var name = a.textContent.trim();
-      location.href = "/search/?focus=" + encodeURIComponent("google:" + decodeURIComponent(m[1])) + "&fname=" + encodeURIComponent(name); // step228
+      var params = new URLSearchParams({
+        focus: "google:" + decodeURIComponent(m[1]),
+        fname: a.textContent.trim(),
+        from: "home",
+      });
+      if (detail.searchParams.has("boro")) params.set("home_boro", detail.searchParams.get("boro"));
+      if (detail.searchParams.has("page")) params.set("home_page", detail.searchParams.get("page"));
+      location.href = "{% url 'search:index' %}?" + params;
     }, true);
   })();
 </script>
