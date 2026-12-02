@@ -3,6 +3,7 @@ import tempfile
 from datetime import datetime, timedelta
 from io import BytesIO
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django import forms
@@ -295,6 +296,29 @@ class ResendVerificationTests(TestCase):
     def test_login_and_signup_link_to_resend_form(self):
         for name in ("accounts:login", "accounts:signup"):
             self.assertContains(self.client.get(reverse(name)), f'href="{self.url}"')
+
+    def test_signed_out_user_can_open_resend_form_and_correct_invalid_email(self):
+        response = self.client.get(self.url)
+        self.assertContains(response, "Enter the email address you used to sign up.")
+        response = self.client.post(self.url, {"email": "not-an-email"})
+        self.assertContains(response, "Enter a valid email address.")
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_signed_in_user_returns_to_profile(self):
+        self.client.force_login(User.objects.create_user("already-signed-in"))
+        self.assertRedirects(self.client.get(self.url), reverse("accounts:profile"))
+        self.assertEqual(len(mail.outbox), 0)
+
+    @patch("accounts.views._send_verification_email", side_effect=OSError("SMTP down"))
+    def test_mail_failure_preserves_pending_signup_and_generic_response(self, send):
+        with self.assertLogs("accounts.views", level="ERROR"):
+            response = self.client.post(
+                self.url, {"email": self.user.email}, follow=True
+            )
+        self.assertContains(response, "If an unverified account matches")
+        send.assert_called_once()
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
 
 
 class LoginTests(TestCase):
