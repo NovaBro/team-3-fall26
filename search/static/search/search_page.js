@@ -159,7 +159,10 @@
     if (kind === "cuisine") { const c = on('input[type="checkbox"]').map(text); return c.length > 2 ? `${c[0]}, ${c[1]} +${c.length - 2}` : c.join(", "); }
     if (kind === "dietall") return [...on('input[type="radio"]'), ...on('input[type="checkbox"]')].map(text).join(", ");
     if (kind === "allergies") return on('input[type="checkbox"]').map(text).join(", ");
-    if (kind === "day") return on('input[type="radio"]').map(text).join(" · ");
+    if (kind === "day") {
+      const selected = on('input[type="radio"]').map(text);
+      return selected.length ? [chip.dataset.label, ...selected].join(" · ") : "";
+    }
     if (kind === "filters") {
       const parts = [];
       const areas = on('input[name="area"]').map(text);
@@ -200,6 +203,9 @@
 
   chips.forEach((chip) => {
     paint(chip);
+    chip.querySelector("[data-apply-on-close]")?.addEventListener("click", () => {
+      chip.open = false;
+    });
     chip.querySelectorAll('input[type="radio"]').forEach((i) => {
       i.addEventListener("pointerdown", () => { i.dataset.was = i.checked ? "1" : ""; });
       i.closest("label")?.addEventListener("pointerdown", () => { i.dataset.was = i.checked ? "1" : ""; });

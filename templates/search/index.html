@@ -113,15 +113,17 @@
           {% for choice in form.avoid %}<label class="sp-switch">{{ choice.tag }}<span>No {{ choice.data.value }}</span><i aria-hidden="true"></i></label>{% endfor %}
         </div>
       </details>
-      <details class="sp-chip sp-chip2" data-for-type="farmers_market" data-kind="day" data-label="Opening hours">
-        <summary>Opening hours</summary>
+      <details class="sp-chip sp-chip2" data-for-type="farmers_market" data-kind="day" data-label="Market hours">
+        <summary>Market hours</summary>
         <div class="sp-pop sp-pop2">
+          <p class="sp-muted">Applies only to farmers markets.</p>
           <p class="sp-cap">Day</p>
           <div class="sp-pills">
           {% for value, label in form.fields.day.choices %}{% if value %}<label class="sp-pill"><input type="radio" name="day" value="{{ value }}"{% if form.day.value == value %} checked{% endif %}><span>{{ label|slice:":3" }}</span></label>{% endif %}{% endfor %}
         </div>
           <p class="sp-cap">Time</p>
           <div class="sp-pills">{% for value, label in form.fields.market_time.choices %}{% if value %}<label class="sp-pill"><input type="radio" name="market_time" value="{{ value }}"{% if form.market_time.value == value %} checked{% endif %}><span>{{ label }}</span></label>{% endif %}{% endfor %}</div>
+          <button type="button" class="sp-btn" data-apply-on-close>Apply market hours</button>
         </div>
       </details>
       <details class="sp-chip sp-chip2" data-kind="filters" data-label="Filters">
