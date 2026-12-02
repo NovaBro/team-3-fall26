@@ -27,6 +27,22 @@ from restaurants.boroughs import zip_from_address
 from restaurants.cuisines import cuisine_for_types
 from restaurants.places import outside_nyc_bounds
 
+# Google types that mark somewhere to eat or drink, besides the cuisine types
+# cuisine_for_types already knows (from #261).
+FOOD_TYPES = frozenset(
+    {
+        "restaurant",
+        "food",
+        "meal_takeaway",
+        "meal_delivery",
+        "fast_food_restaurant",
+        "bar_and_grill",
+        "food_court",
+        "cafe",
+        "bar",
+    }
+)
+
 PLACES_BASE_URL = "https://places.googleapis.com/v1"
 SEARCH_FIELD_MASK = (
     "places.id,places.displayName,places.formattedAddress,places.location"
@@ -337,10 +353,7 @@ def _validate_restaurant_details(details):
     primary = details.get("primaryType") or ""
     types = details.get("types") or ()
     if not (
-        primary == "restaurant"
-        or "restaurant" in types
-        or cuisine_for_types(primary, types)
-        or "fast_food_restaurant" in (primary, *types)
+        cuisine_for_types(primary, types) or FOOD_TYPES.intersection([primary, *types])
     ):
         raise PlacesAPIError(
             "Google place is not a restaurant or supported dining venue."
