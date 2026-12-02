@@ -1,8 +1,11 @@
+import logging
+
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.mail import send_mail
 from django.core.paginator import Paginator
@@ -20,7 +23,12 @@ from django.views.decorators.http import require_POST
 
 from accounts.checkin import FIELDS as CHECKIN_FIELDS
 from accounts.checkin import picker_context, save_today
-from accounts.forms import MoodLogForm, SignupForm, UserProfileForm
+from accounts.forms import (
+    MoodLogForm,
+    ResendVerificationForm,
+    SignupForm,
+    UserProfileForm,
+)
 from accounts.models import MoodLog, UserProfile
 from accounts.mood import today_ny, upsert_today_mood
 from accounts.tokens import email_verification_token
@@ -31,6 +39,9 @@ from community.models import (
     UserRating,
 )
 
+logger = logging.getLogger(__name__)
+
+SIGNUP_RESEND_COOLDOWN = 60
 MOOD_HISTORY_LIMIT = 10
 ADMIN_PAGE_SIZE = 25
 # Shown under "Food preferences" on the profile page (they shape Top picks).
@@ -102,6 +113,45 @@ def signup(request):
     else:
         form = SignupForm()
     return render(request, "registration/signup.html", {"form": form})
+
+
+def _pending_signup_for_email(email):
+    try:
+        user = User.objects.select_related("profile").get(email__iexact=email)
+    except (User.DoesNotExist, User.MultipleObjectsReturned):
+        return None
+    # Existing signups have a named profile and cannot log in until activated.
+    if (
+        user.is_active
+        or user.last_login is not None
+        or user.is_staff
+        or user.is_superuser
+        or not user.has_usable_password()
+        or not getattr(getattr(user, "profile", None), "name", "")
+    ):
+        return None
+    return user
+
+
+def resend_verification(request):
+    if request.user.is_authenticated:
+        return redirect("accounts:profile")
+    form = ResendVerificationForm(request.POST if request.method == "POST" else None)
+    if form.is_valid():
+        user = _pending_signup_for_email(form.cleaned_data["email"])
+        if user is not None and cache.add(
+            f"signup-verification-resend:{user.pk}", True, SIGNUP_RESEND_COOLDOWN
+        ):
+            try:
+                _send_verification_email(request, user)
+            except OSError:
+                logger.exception("Could not resend signup verification for %s", user.pk)
+        messages.info(
+            request,
+            "If an unverified account matches, we'll send a new confirmation link.",
+        )
+        return redirect("accounts:login")
+    return render(request, "registration/resend_verification.html", {"form": form})
 
 
 def verify_email(request, uidb64, token):

@@ -28,6 +28,7 @@
 </form>
 
 <p class="muted">Already have an account? <a href="{% url 'accounts:login' %}">Log in</a></p>
+<p class="muted"><a href="{% url 'accounts:resend_verification' %}">Resend verification email</a></p>
 {% endblock %}
 
 {% block scripts %}
