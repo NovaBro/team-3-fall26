@@ -6,7 +6,7 @@
 {% block extra_head %}
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
 <link rel="stylesheet" href="{% static 'restaurants/style.css' %}">
-<link rel="stylesheet" href="{% static 'search/search_page.css' %}?v=19">
+<link rel="stylesheet" href="{% static 'search/search_page.css' %}?v=20">
 {% endblock %}
 
 {% block content %}
@@ -91,6 +91,7 @@
           </div>
           <label>Walking distance {{ form.distance }}</label>
           <label>ZIP code {{ form.zip }}</label>
+          <button type="submit" form="filter-form" class="sp-btn">Apply</button>
           <p class="sp-muted" id="loc-status" role="status">{% if location %}Using your location. Results are sorted by distance.{% endif %}</p>
         </div>
       </details>
