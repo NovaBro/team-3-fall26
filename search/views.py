@@ -2,7 +2,7 @@ import hashlib
 import logging
 from collections import Counter
 from datetime import datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -1228,6 +1228,12 @@ def _back_link(request):
     """Where "Back" on a detail page goes: Top picks if we came from there."""
     # 168: back to the same search (filters kept).
     back = request.GET.get("back", "")
+    if not back and request.GET.get("from") != "home":
+        # Keyboard navigation may open the detail URL without a back parameter.
+        referer = request.headers.get("Referer", "")
+        if url_has_allowed_host_and_scheme(referer, allowed_hosts={request.get_host()}):
+            source = urlsplit(referer)
+            back = urlunsplit(("", "", source.path, source.query, ""))
     if back.startswith("/search/") and url_has_allowed_host_and_scheme(
         back, allowed_hosts={request.get_host()}
     ):

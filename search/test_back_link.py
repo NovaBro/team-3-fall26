@@ -32,6 +32,22 @@ class BackLinkTests(TestCase):
         html = self.get()
         self.assertIn('href="/search/">&larr; Back to search</a>', html)
 
+    def test_back_preserves_search_referrer_without_an_explicit_back_parameter(self):
+        search_path = "/search/?q=Leaf+Bar&area=Queens&area=Brooklyn&page=2"
+        response = self.client.get(
+            self.url, HTTP_REFERER=f"http://testserver{search_path}"
+        )
+        self.assertEqual(response.context["back_url"], search_path)
+
+    def test_back_ignores_non_search_and_external_referrers(self):
+        for referrer in (
+            "http://another.example/search/?q=Leaf",
+            "http://testserver/profile/?q=Leaf",
+        ):
+            with self.subTest(referrer=referrer):
+                response = self.client.get(self.url, HTTP_REFERER=referrer)
+                self.assertEqual(response.context["back_url"], "/search/")
+
     def test_from_top_picks_goes_back_there(self):
         html = self.get("?from=home")
         self.assertIn('href="/">&larr; Back to Top picks</a>', html)
