@@ -39,3 +39,35 @@ class BmiFieldTests(TestCase):
         self.assertTrue(form.is_valid(), form.errors)
         self.assertNotEqual(form.cleaned_data.get("bmi"), "99")
         self.assertNotIn("bmi", [f.name for f in UserProfile._meta.fields])
+
+    def test_rejects_implausible_measurements_without_saving_profile(self):
+        profile = UserProfile.objects.create(
+            user=self.user, name="Saved", weight_lbs=150, height_in=69
+        )
+        for weight, height, message in (
+            ("1000", "1", "Height must be at least 12 inches."),
+            ("1000", "12", "Check the weight and height"),
+            ("1", "69", "Check the weight and height"),
+        ):
+            with self.subTest(weight=weight, height=height):
+                response = self.client.post(
+                    reverse("accounts:profile"),
+                    {
+                        "action": "save_fixed",
+                        "name": "Unsaved",
+                        "weight_lbs": weight,
+                        "height_in": height,
+                    },
+                )
+                self.assertContains(response, message)
+                self.assertNotContains(response, "Profile updated.")
+                profile.refresh_from_db()
+                self.assertEqual(
+                    (profile.name, profile.weight_lbs, profile.height_in),
+                    ("Saved", 150, 69),
+                )
+
+    def test_hides_bmi_calculated_from_invalid_legacy_measurements(self):
+        profile = UserProfile(user=self.user, weight_lbs=1000, height_in=1)
+        form = UserProfileForm(instance=profile)
+        self.assertEqual(form.fields["bmi"].initial, "")
