@@ -1,6 +1,7 @@
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
+from django.db import router, transaction
 from django.db.models import Avg, Count
 from django.forms import ImageField
 from django.http import Http404, JsonResponse
@@ -439,7 +440,16 @@ def photo_delete(request, kind, key, photo_id):
         return JsonResponse(
             {"error": "You can only remove your own photos."}, status=403
         )
-    if item.image:
-        item.image.delete(save=False)
-    item.delete()
+    image = item.image
+    using = router.db_for_write(UserPhoto)
+    with transaction.atomic(using=using):
+        item.delete()
+
+    def delete_unreferenced_image():
+        # Remove the stored file only once the row is gone for good, and only
+        # if no other photo row still points at the same file.
+        if image and not UserPhoto.objects.filter(image=image.name).exists():
+            image.delete(save=False)
+
+    transaction.on_commit(delete_unreferenced_image, using=using, robust=True)
     return JsonResponse(panel_payload(request, subject))

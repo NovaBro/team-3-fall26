@@ -3,6 +3,7 @@ import tempfile
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import router
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from PIL import Image
@@ -277,10 +278,18 @@ class CommunityPanelTests(TestCase):
 
             # The uploader can remove their own photo.
             self.client.force_login(other)
-            response = self.client.post(delete_url(own_pin))
+            stored = own_pin.image.name
+            storage = own_pin.image.storage
+            self.assertTrue(storage.exists(stored))
+            with self.captureOnCommitCallbacks(
+                using=router.db_for_write(UserPhoto), execute=True
+            ):
+                response = self.client.post(delete_url(own_pin))
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["photos"], [])
             self.assertFalse(UserPhoto.objects.exists())
+            # The file goes only after the row delete commits.
+            self.assertFalse(storage.exists(stored))
 
             missing = reverse(
                 "community:photo_delete",
@@ -292,6 +301,30 @@ class CommunityPanelTests(TestCase):
                 kwargs={"kind": self.kind, "key": "google:nope", "photo_id": 1},
             )
             self.assertEqual(self.client.post(unknown).status_code, 404)
+
+    def test_photo_delete_keeps_file_still_used_by_another_row(self):
+        subject = CommunitySubject.objects.create(kind=self.kind, key=self.key)
+        with tempfile.TemporaryDirectory() as media_root, override_settings(
+            MEDIA_ROOT=media_root
+        ):
+            first = UserPhoto.objects.create(
+                subject=subject, user_id=self.user.id, image=_png()
+            )
+            second = UserPhoto.objects.create(
+                subject=subject, user_id=self.user.id, image=first.image.name
+            )
+            storage = first.image.storage
+            self.client.force_login(self.user)
+            url = reverse(
+                "community:photo_delete",
+                kwargs={"kind": self.kind, "key": self.key, "photo_id": first.id},
+            )
+            with self.captureOnCommitCallbacks(
+                using=router.db_for_write(UserPhoto), execute=True
+            ):
+                self.assertEqual(self.client.post(url).status_code, 200)
+            self.assertTrue(UserPhoto.objects.filter(pk=second.pk).exists())
+            self.assertTrue(storage.exists(first.image.name))
 
     def test_photo_delete_requires_login(self):
         url = reverse(
