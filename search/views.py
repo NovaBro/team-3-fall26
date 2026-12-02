@@ -693,7 +693,7 @@ def _top_picks(request, count=3, boro=""):
         pick["place_lat"] = place_lat
         pick["place_lng"] = place_lng
         pick["score"] = score
-        pick["health"] = round(score)  # 94: adjusted score on the Top picks tag
+        pick["health"] = max(0, min(100, round(score)))  # 94: adjusted score, 0-100
         pick["reason_tags"] = tags
         pick["calorie_score"] = calorie
         pick["confidence"] = breakdown["confidence"]
@@ -983,7 +983,7 @@ def _apply_mood_overlay_to_pool(pool, mood_check_in, user_lat=None, user_lng=Non
         )
         base = float(pick.get("base_score") or 0.0)
         pick["score"] = base + delta
-        pick["health"] = round(pick["score"])
+        pick["health"] = max(0, min(100, round(pick["score"])))
         base_tags = list(pick.get("base_reason_tags") or [])
         pick["reason_tags"] = list(dict.fromkeys([*base_tags, *mood_tags]))
         refreshed.append(pick)
