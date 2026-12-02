@@ -32,7 +32,6 @@ from restaurants.places import outside_nyc_bounds
 FOOD_TYPES = frozenset(
     {
         "restaurant",
-        "food",
         "meal_takeaway",
         "meal_delivery",
         "fast_food_restaurant",

@@ -225,6 +225,10 @@ class EnrichRestaurantTests(TestCase):
             {"location": {"latitude": 48.86, "longitude": 2.29}},
             {"primaryType": "tourist_attraction", "types": ["point_of_interest"]},
             {
+                "primaryType": "grocery_store",
+                "types": ["grocery_store", "food", "store"],
+            },
+            {
                 "addressComponents": [
                     {
                         "longText": "New Jersey",
@@ -264,6 +268,19 @@ class EnrichRestaurantTests(TestCase):
         self.assertEqual(restaurant.price, "$")
         self.assertEqual(restaurant.photo_name, "places/ChIJtest/photos/p1")
         self.assertTrue(restaurant.shuffle_seed)
+
+    @patch("search.services.places.get_place_details")
+    def test_enrich_accepts_nyc_bar_without_restaurant_tag(self, get_details):
+        get_details.return_value = {
+            **DETAILS_RESULT,
+            "primaryType": "bar",
+            "types": ["bar", "food", "establishment"],
+        }
+        enrichment = enrich_place_id("ChIJtest")
+        self.assertEqual(enrichment.place_id, "ChIJtest")
+        self.assertTrue(
+            Restaurant.pool.filter(pk="ChIJtest", primary_type="bar").exists()
+        )
 
     @patch("search.services.places.requests.request")
     def test_refetch_replaces_reviews(self, request):
