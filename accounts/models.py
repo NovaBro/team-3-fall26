@@ -11,7 +11,7 @@ from search.profile_options import GOAL_LABELS, normalize_goals
 from search.profile_options import HEALTH_GOALS as GOAL_OPTIONS
 
 phone_validator = RegexValidator(
-    r"^(?=[^0-9]*[0-9])\+?[0-9\s\-()]{7,20}$", "Enter a valid phone number."
+    r"^(?=(?:[^0-9]*[0-9]){7})\+?[0-9\s\-()]{7,20}$", "Enter a valid phone number."
 )
 
 

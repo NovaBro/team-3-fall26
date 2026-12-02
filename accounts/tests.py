@@ -461,7 +461,7 @@ class ProfileTests(TestCase):
         profile = UserProfile.objects.get(user=self.user)
         self.assertEqual(profile.phone_number, valid_number)
 
-        for invalid_number in ("-------", "+ (---) --"):
+        for invalid_number in ("-------", "+ (---) --", "1------", "(212) 55"):
             with self.subTest(phone=invalid_number):
                 response = self.client.post(
                     url, {**data, "phone_number": invalid_number}

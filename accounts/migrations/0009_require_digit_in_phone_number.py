@@ -19,7 +19,7 @@ class Migration(migrations.Migration):
                 max_length=20,
                 validators=[
                     django.core.validators.RegexValidator(
-                        "^(?=[^0-9]*[0-9])\\+?[0-9\\s\\-()]{7,20}$",
+                        "^(?=(?:[^0-9]*[0-9]){7})\\+?[0-9\\s\\-()]{7,20}$",
                         "Enter a valid phone number.",
                     )
                 ],
