@@ -44,7 +44,7 @@ from community.models import (
     UserRating,
 )
 from restaurants.diet_filters import ALLERGY_CHOICES, HOMEPAGE_DIET_CHOICES
-from restaurants.places import PlacesError
+from restaurants.places import PlacesError, outside_nyc_bounds
 from search import ai_scores, find_food, menu_estimate, reason_writer, what_to_order
 from search.cook_at_home import (
     cook_at_home_picks,
@@ -1291,7 +1291,9 @@ def _restaurant_or_404(place_id, fetch=False):
     restaurant = Restaurant.objects.filter(place_id=place_id).first()
     if restaurant is None and fetch and _fetch_place(place_id):
         restaurant = Restaurant.objects.filter(place_id=place_id).first()
-    if restaurant is None:
+    if restaurant is None or outside_nyc_bounds(
+        restaurant.latitude, restaurant.longitude
+    ):
         raise Http404("Restaurant not found")
     return restaurant
 
