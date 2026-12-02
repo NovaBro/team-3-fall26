@@ -27,6 +27,7 @@ from django.http import Http404, JsonResponse, QueryDict
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.urls import reverse
+from django.views.decorators.vary import vary_on_headers
 from django.views.decorators.http import require_POST
 
 from accounts.checkin import DEFAULT_HEADLINE, picker_context, todays_log
@@ -876,14 +877,7 @@ def _explore_rows(request=None, boro=""):
 TOP_PICKS_SESSION_KEY = "top_picks_today"
 
 
-def _is_first_page(page):
-    """True for page 1, a missing page, or one Paginator would turn into 1."""
-    try:
-        return int(page or 1) <= 1
-    except (TypeError, ValueError):
-        return True
-
-
+@vary_on_headers("X-Explore-Page")
 def home(request):
     selected_boro = request.GET.get("boro", "").strip()
     borough_options = list(
@@ -897,20 +891,20 @@ def home(request):
     restaurant_rows = _explore_rows(request, selected_boro)
     if selected_boro:
         restaurant_rows = restaurant_rows.filter(boro__iexact=selected_boro)
-    # Exclude the same picks before slicing Explore more, even when a visitor
-    # opens a later page first. Only the first page renders their cards.
+    # In-place pagination keeps the Top picks already visible in the browser.
+    # Full home visits render them at any Explore page.
+    explore_only = request.headers.get("X-Explore-Page") == "1"
     top_picks = []
     seed = _ranking_seed(request, selected_boro)
-    first_page = _is_first_page(request.GET.get("page"))
     saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
-    if first_page or saved.get("seed") != seed:
+    if not explore_only or saved.get("seed") != seed:
         picks = _top_picks(request, count=3, boro=selected_boro)
         excluded_ids = [pick["place_id"] for pick in picks]
         request.session[TOP_PICKS_SESSION_KEY] = {
             "seed": seed,
             "place_ids": excluded_ids,
         }
-        if first_page and picks:
+        if not explore_only and picks:
             top_picks = _attach_photos(picks)
     else:
         excluded_ids = saved.get("place_ids", [])
@@ -952,6 +946,7 @@ def home(request):
             "borough_options": borough_options,
             "selected_boro": selected_boro,
             "top_picks": top_picks,
+            "has_top_picks": bool(excluded_ids),
             "picks_date": _today(),
             "personalized_picks": personalized_picks,
             "top_picks_subtitle": _top_picks_subtitle(personalized_picks, today_mood),
