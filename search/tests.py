@@ -219,6 +219,34 @@ DETAILS_RESULT.update(
 class EnrichRestaurantTests(TestCase):
     databases = ALL_DATABASES
 
+    @patch("search.services.places.get_place_details")
+    def test_ineligible_google_details_never_enter_the_catalog(self, get_details):
+        for fields in (
+            {"location": {"latitude": 48.86, "longitude": 2.29}},
+            {"primaryType": "tourist_attraction", "types": ["point_of_interest"]},
+            {
+                "primaryType": "grocery_store",
+                "types": ["grocery_store", "food", "store"],
+            },
+            {
+                "addressComponents": [
+                    {
+                        "longText": "New Jersey",
+                        "types": ["administrative_area_level_1"],
+                    },
+                    {"longText": "07302", "types": ["postal_code"]},
+                ],
+            },
+            {"location": {}},
+        ):
+            with self.subTest(fields=fields):
+                get_details.return_value = {**DETAILS_RESULT, **fields}
+                with self.assertRaises(PlacesAPIError):
+                    enrich_place_id("ChIJtest")
+                self.assertFalse(Restaurant.objects.exists())
+                self.assertFalse(PlaceEnrichment.objects.exists())
+                self.assertFalse(PlaceReview.objects.exists())
+
     @patch("search.services.places.requests.request")
     def test_enrich_saves_restaurant_place_and_reviews(self, request):
         request.return_value = _FakeResponse(DETAILS_RESULT)
@@ -240,6 +268,19 @@ class EnrichRestaurantTests(TestCase):
         self.assertEqual(restaurant.price, "$")
         self.assertEqual(restaurant.photo_name, "places/ChIJtest/photos/p1")
         self.assertTrue(restaurant.shuffle_seed)
+
+    @patch("search.services.places.get_place_details")
+    def test_enrich_accepts_nyc_bar_without_restaurant_tag(self, get_details):
+        get_details.return_value = {
+            **DETAILS_RESULT,
+            "primaryType": "bar",
+            "types": ["bar", "food", "establishment"],
+        }
+        enrichment = enrich_place_id("ChIJtest")
+        self.assertEqual(enrichment.place_id, "ChIJtest")
+        self.assertTrue(
+            Restaurant.pool.filter(pk="ChIJtest", primary_type="bar").exists()
+        )
 
     @patch("search.services.places.requests.request")
     def test_refetch_replaces_reviews(self, request):
@@ -388,6 +429,35 @@ class SyncRestaurantsCommandTests(TestCase):
 
 class RestaurantDetailGoogleTests(TestCase):
     databases = ALL_DATABASES
+
+    @override_settings(GOOGLE_AUTO_FETCH=True, GOOGLE_PLACES_API_KEY="test-key")
+    @patch("search.services.places.get_place_details")
+    def test_public_detail_admits_a_valid_nyc_dining_venue(self, get_details):
+        get_details.return_value = {
+            **DETAILS_RESULT,
+            "id": "fresh-nyc-cafe",
+            "formattedAddress": "1 Main St, Queens, NY 11101",
+            "location": {"latitude": 40.74, "longitude": -73.92},
+            "primaryType": "coffee_shop",
+            "types": ["coffee_shop", "cafe"],
+            "addressComponents": [
+                {"longText": "Queens County", "types": ["administrative_area_level_2"]},
+                {"longText": "New York", "types": ["administrative_area_level_1"]},
+            ],
+        }
+        url = reverse("search:restaurant_detail", args=["fresh-nyc-cafe"])
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertTrue(Restaurant.pool.filter(pk="fresh-nyc-cafe").exists())
+
+    def test_out_of_area_legacy_row_is_hidden_from_detail_and_search(self):
+        make_restaurant(
+            "legacy-outside", "Legacy Foreign Fixture", latitude=48.86, longitude=2.29
+        )
+        url = reverse("search:restaurant_detail", args=["legacy-outside"])
+        self.assertEqual(self.client.get(url).status_code, 404)
+        suggestions = self.client.get(reverse("search:suggest"), {"q": "Legacy"})
+        self.assertEqual(suggestions.json()["items"], [])
+        self.assertTrue(Restaurant.objects.filter(pk="legacy-outside").exists())
 
     @classmethod
     def setUpTestData(cls):

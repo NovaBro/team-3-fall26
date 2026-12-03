@@ -4,6 +4,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from nycfood.managers import ActiveManager
+from restaurants.places import NYC_BOUNDS
 
 PRICE_LEVEL_LABELS = {
     "PRICE_LEVEL_FREE": "Free",
@@ -21,6 +22,21 @@ def shuffle_seed(place_id):
     integers.
     """
     return zlib.crc32((place_id or "").encode("utf-8")) & 0xFFFFFF
+
+
+class RestaurantPoolManager(ActiveManager):
+    def get_queryset(self):
+        low, high = NYC_BOUNDS["low"], NYC_BOUNDS["high"]
+        return (
+            super()
+            .get_queryset()
+            .exclude(
+                models.Q(latitude__lt=low["latitude"])
+                | models.Q(latitude__gt=high["latitude"])
+                | models.Q(longitude__lt=low["longitude"])
+                | models.Q(longitude__gt=high["longitude"])
+            )
+        )
 
 
 class Restaurant(models.Model):
@@ -64,7 +80,7 @@ class Restaurant(models.Model):
     fetched_at = models.DateTimeField(auto_now=True)
 
     objects = models.Manager()
-    pool = ActiveManager()
+    pool = RestaurantPoolManager()
 
     class Meta:
         verbose_name = "restaurant"
