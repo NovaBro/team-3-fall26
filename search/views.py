@@ -2,7 +2,7 @@ import hashlib
 import logging
 from collections import Counter
 from datetime import datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -157,6 +157,7 @@ def index(request):
         "location": None,
         "store_types": STORE_TYPE_CHOICES,
         "diet_pills": HOMEPAGE_DIET_CHOICES,
+        "home_back_url": _search_home_back_url(request.GET),
     }
     if form.is_valid():
         context.update(_find_food(form))
@@ -1232,19 +1233,39 @@ def _reason_blurb(place_id, restaurant=None, place=None):
     return text
 
 
+def _home_back_url(boro, page):
+    url = reverse("search:home")
+    params = {key: value for key, value in (("boro", boro), ("page", page)) if value}
+    return f"{url}?{urlencode(params)}" if params else url
+
+
+def _search_home_back_url(params):
+    if params.get("from") == "home":
+        return _home_back_url(params.get("home_boro"), params.get("home_page"))
+    return ""
+
+
 def _back_link(request):
     """Where "Back" on a detail page goes: Top picks if we came from there."""
     # 168: back to the same search (filters kept).
     back = request.GET.get("back", "")
+    if not back and request.GET.get("from") != "home":
+        # Keyboard navigation may open the detail URL without a back parameter.
+        referer = request.headers.get("Referer", "")
+        if url_has_allowed_host_and_scheme(referer, allowed_hosts={request.get_host()}):
+            source = urlsplit(referer)
+            back = urlunsplit(("", "", source.path, source.query, ""))
     if back.startswith("/search/") and url_has_allowed_host_and_scheme(
         back, allowed_hosts={request.get_host()}
     ):
+        home_url = _search_home_back_url(QueryDict(urlsplit(back).query))
+        if home_url:
+            return home_url, "Back to Top picks", True
         return back, "Back to search", False
     if request.GET.get("from") != "home":
         return reverse("search:index"), "Back to search", False
-    params = {key: request.GET[key] for key in ("boro", "page") if request.GET.get(key)}
-    url = reverse("search:home")
-    return (f"{url}?{urlencode(params)}" if params else url), "Back to Top picks", True
+    url = _home_back_url(request.GET.get("boro"), request.GET.get("page"))
+    return url, "Back to Top picks", True
 
 
 GOOGLE_MISS_SECONDS = 600  # after a failed fetch, wait before trying again

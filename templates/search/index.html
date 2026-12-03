@@ -72,9 +72,9 @@
       {% endif %}
     </div>
     <div class="sp-detail" id="sp-detail">
-      <button type="button" class="sp-back" id="sp-back">
+      <button type="button" class="sp-back" id="sp-back"{% if home_back_url %} data-home-url="{{ home_back_url }}"{% endif %}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
-        Back to results
+        {% if home_back_url %}Back to Top picks{% else %}Back to results{% endif %}
       </button>
       <aside id="community-panel" class="community-panel" aria-live="polite"></aside>
     </div>
@@ -256,6 +256,13 @@
 <script>
   // step217 (replaces 207): ?focus=<key> -> open that place's panel right away.
   (function () {
+    var homeBack = document.getElementById("sp-back");
+    if (homeBack && homeBack.dataset.homeUrl) {
+      homeBack.addEventListener("click", function (event) {
+        event.stopImmediatePropagation();
+        location.assign(homeBack.dataset.homeUrl);
+      }, true);
+    }
     var p = new URLSearchParams(location.search), key = p.get("focus"), fname = p.get("fname") || "";
     if (!key) return;
     document.documentElement.classList.add("sp-focusing");
@@ -272,7 +279,9 @@
         if (++tries < 80) return setTimeout(go, 50);
         // step228: not in the default results -> search its name (old way)
         if (fname && !p.get("q")) {
-          location.replace("/search/?q=" + encodeURIComponent(fname) + "&focus=" + encodeURIComponent(key));
+          p.set("q", fname);
+          p.set("focus", key);
+          location.replace(location.pathname + "?" + p);
           return;
         }
         return done();
@@ -281,9 +290,8 @@
         card.click();
         var n = 0;
         (function wait() {   // show the side again once the panel is in
-          var back = Array.prototype.find.call(document.querySelectorAll(".sp-side a, .sp-side button"),
-            function (b) { return /Back to results/i.test(b.textContent) && b.offsetParent !== null; });
-          if (back || ++n > 60) return done();
+          var back = document.getElementById("sp-back");
+          if ((back && back.offsetParent !== null) || ++n > 60) return done();
           setTimeout(wait, 50);
         })();
       }, 60);
