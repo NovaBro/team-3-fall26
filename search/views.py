@@ -157,6 +157,9 @@ def index(request):
         "location": None,
         "store_types": STORE_TYPE_CHOICES,
         "diet_pills": HOMEPAGE_DIET_CHOICES,
+        "health_thresholds": find_food.available_health_thresholds(
+            data.get("min_health", "")
+        ),
         "home_back_url": _search_home_back_url(request.GET),
     }
     if form.is_valid():
@@ -1327,6 +1330,30 @@ def _restaurant_or_404(place_id, fetch=False):
     return restaurant
 
 
+def _viewer_health_score(request, restaurant):
+    """The 0-100 Health score for this viewer, as the restaurant page shows it.
+
+    Only stored Google data is read (no fetch), so opening a side panel stays
+    cheap. Returns None if the place cannot be scored.
+    """
+    place = (
+        PlaceEnrichment.objects.filter(kind=GOOGLE_KIND, place_id=restaurant.place_id)
+        .prefetch_related("reviews")
+        .first()
+    )
+    viewer_coords = user_latlng(request.user) if request.user.is_authenticated else None
+    score, _tags, _breakdown = score_for_place(
+        restaurant,
+        place,
+        profile=_profile_for(request),
+        feedback=_feedback_prefs(request),
+        mood_check_in=_mood_check_in_for(request),
+        user_lat=viewer_coords[0] if viewer_coords else None,
+        user_lng=viewer_coords[1] if viewer_coords else None,
+    )
+    return max(0, min(100, round(score)))
+
+
 def restaurant_detail(request, place_id):
     restaurant = _restaurant_or_404(place_id, fetch=True)
     place = _place_for_detail(place_id)
@@ -1368,7 +1395,7 @@ def restaurant_detail(request, place_id):
             "place": place,
             "menu_picks": menu_picks,
             "menustat_name": menustat_name,
-            "healthiness_score": healthiness_score,
+            "healthiness_score": max(0, min(100, healthiness_score)),
             "reason_tags": reason_tags,
             "score_breakdown": score_breakdown,
             "reason_blurb": _reason_blurb(place_id, restaurant, place),
@@ -1517,6 +1544,14 @@ def place_panel(request):
             value=RecommendationFeedback.LIKE,
         ).exists()
     )
+    # #172: show the same Health score as the restaurant page, not the raw AI
+    # review score, so the panel and the page agree for this viewer.
+    if ctx.get("is_restaurant") and ctx["place_id"]:
+        restaurant = Restaurant.objects.filter(place_id=ctx["place_id"]).first()
+        if restaurant is not None:
+            score = _viewer_health_score(request, restaurant)
+            if score is not None:
+                ctx["health"] = score
     return render(request, "search/_place_panel.html", ctx)
 
 

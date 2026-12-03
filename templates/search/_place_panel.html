@@ -1,7 +1,7 @@
 <div class="pp">
   {% if photo %}<div class="pp-photo"><img src="{{ photo }}" alt="" loading="lazy"></div>{% endif %}
   <div class="pp-body">
-    <h2 class="pp-name pp-name-row">{{ name }} {% if health is not None %}<span class="sp-health pp-health sp-health--{% if health >= 70 %}hi{% elif health >= 40 %}mid{% else %}lo{% endif %}" title="AI health score from reviews (MiniLM), 0-100"><span class="hs-ring" style="--p:{{ health }}"><span>{{ health }}</span></span><span class="hs-word">Health+</span></span>{% endif %}</h2>
+    <h2 class="pp-name pp-name-row">{{ name }} {% if health is not None %}<span class="sp-health pp-health sp-health--{% if health >= 70 %}hi{% elif health >= 40 %}mid{% else %}lo{% endif %}" title="Health score, 0-100 (includes your profile and check-in when you are signed in)"><span class="hs-ring" style="--p:{{ health }}"><span>{{ health }}</span></span><span class="hs-word">Health+</span></span>{% endif %}</h2>
     {% if rating %}
       <p class="pp-meta"><span>{{ rating|floatformat:1 }}</span> <span class="pp-stars" aria-hidden="true">{{ stars }}</span>{% if rating_count %} <span class="pp-muted">({{ rating_count }})</span>{% endif %}{% if price %} <span class="pp-muted">· {{ price }}</span>{% endif %}
       </p>

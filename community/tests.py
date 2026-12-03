@@ -24,7 +24,7 @@ from community.models import (
     UserPhoto,
     UserRating,
 )
-from community.views import PHOTO_MAX_BYTES
+from community.views import COMMENT_LIMIT, PHOTO_MAX_BYTES
 from nycfood.test_utils import ALL_DATABASES
 
 
@@ -134,6 +134,50 @@ class CommunityPanelTests(TestCase):
         )
         self.assertEqual(empty.status_code, 400)
         self.assertEqual(UserComment.objects.count(), 1)
+
+    def test_second_review_updates_the_first(self):
+        """One Healthy Eats review per user per place (#171)."""
+        self.client.force_login(self.user)
+        url = reverse("community:comment", kwargs={"kind": self.kind, "key": self.key})
+        first = self.client.post(url, {"text": "Good."})
+        second = self.client.post(url, {"text": "Better after a second visit."})
+        self.assertEqual(UserComment.objects.count(), 1)
+        self.assertEqual(
+            second.json()["created_comment_id"], first.json()["created_comment_id"]
+        )
+        self.assertEqual(UserComment.objects.get().text, "Better after a second visit.")
+
+    def test_replies_are_still_added_separately(self):
+        self.client.force_login(self.user)
+        url = reverse("community:comment", kwargs={"kind": self.kind, "key": self.key})
+        top = self.client.post(url, {"text": "Good."}).json()["created_comment_id"]
+        self.client.post(url, {"text": "Reply one", "parent_id": top})
+        self.client.post(url, {"text": "Reply two", "parent_id": top})
+        self.assertEqual(UserComment.objects.count(), 3)
+
+    def test_newest_comments_are_shown_when_there_are_many(self):
+        """Past COMMENT_LIMIT the oldest drop off, not the newest (#184)."""
+        subject = CommunitySubject.objects.create(kind=self.kind, key=self.key)
+        old_parent = UserComment.objects.create(
+            subject=subject, user_id=self.user.id, text="old parent"
+        )
+        for n in range(COMMENT_LIMIT):
+            UserComment.objects.create(
+                subject=subject, user_id=self.user.id + n + 1, text=f"c{n}"
+            )
+        UserComment.objects.create(
+            subject=subject,
+            parent=old_parent,
+            user_id=self.user.id,
+            text="fresh reply",
+        )
+        payload = self.client.get(self._detail()).json()
+        texts = [item["text"] for item in payload["comments"]]
+        self.assertIn(f"c{COMMENT_LIMIT - 1}", texts)
+        # The old parent is kept because a recent reply hangs off it.
+        self.assertIn("old parent", texts)
+        parent = next(c for c in payload["comments"] if c["text"] == "old parent")
+        self.assertEqual([r["text"] for r in parent["replies"]], ["fresh reply"])
 
     def test_comment_carries_author_rating(self):
         """Healthy Eats review rows show the author's stars (Testing Party #200)."""

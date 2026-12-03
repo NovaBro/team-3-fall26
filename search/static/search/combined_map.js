@@ -256,6 +256,8 @@
       if (firstP) firstP.after(clamp(firstP));
       block.classList.add("rv-card");
       block.dataset.src = "google";
+      // Healthy Eats comments under a Google review count as Healthy Eats (#195).
+      if ((review.comments || []).length) block.dataset.appComments = "1";
       list.appendChild(block);
     });
     (payload.comments || []).forEach((comment) => {
@@ -271,12 +273,18 @@
       if ((comment.photos || []).length) block.dataset.photo = "1";
       list.appendChild(block);
     });
-    if (!list.children.length) {
-      const empty = document.createElement("p");
-      empty.className = "rv-empty";
-      empty.textContent = "No reviews yet. Be the first to write one.";
-      list.appendChild(empty);
-    }
+    // Shown when no review matches the chosen filter (#195).
+    const empty = document.createElement("p");
+    empty.className = "rv-empty";
+    empty.setAttribute("role", "status");
+    empty.hidden = true;
+    list.appendChild(empty);
+    const emptyMessages = {
+      all: "No reviews yet. Be the first to write one.",
+      google: "No Google reviews yet.",
+      app: "No Healthy Eats reviews or comments yet.",
+      photo: "No reviews or comments with photos yet.",
+    };
     panel.appendChild(list);
 
     if ((payload.photos || []).length) {
@@ -296,12 +304,19 @@
       const filter = state.reviewFilter;
       let shown = 0, hiddenByPage = 0;
       list.querySelectorAll(".rv-card").forEach((card) => {
-        const ok = filter === "all" || (filter === "photo" ? card.dataset.photo === "1" : card.dataset.src === filter);
+        let ok = filter === "all" || card.dataset.src === filter;
+        if (filter === "app" && card.dataset.appComments === "1") ok = true;
+        if (filter === "photo") {
+          // Photos on the review itself or on any comment/reply under it.
+          ok = card.dataset.photo === "1" || Boolean(card.querySelector(".community-photo img"));
+        }
         const fits = ok && (state.reviewsExpanded || shown < PAGE);
         card.hidden = !fits;
         if (ok) { if (fits) shown++; else hiddenByPage++; }
       });
       moreBtn.hidden = hiddenByPage === 0;
+      empty.hidden = shown !== 0;
+      empty.textContent = empty.hidden ? "" : emptyMessages[filter] || emptyMessages.all;
     };
     pills.addEventListener("click", (e) => {
       const b = e.target.closest(".rv-pill");

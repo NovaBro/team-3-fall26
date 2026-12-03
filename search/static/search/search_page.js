@@ -338,18 +338,33 @@ document.addEventListener("click", (e) => {
   window.addEventListener("resize", () => bar.querySelectorAll(".sp-chip[open]").forEach(fit));
 })();
 
-// 168: keep these pop-ups open while setting several things; search on close.
+// 168: keep the Diet and Market hours pop-ups open while setting several
+// things; search on close. The Filters pop-up searches as soon as a value is
+// picked (#199) and is reopened on the results page, so the list, the map and
+// the chip label always agree.
 (() => {
   const form = document.getElementById("filter-form");
   const bar = document.getElementById("sp-chips");
   if (!form || !bar) return;
-  const keep = bar.querySelectorAll('.sp-chip2[data-kind="filters"], .sp-chip2[data-kind="dietall"], .sp-chip2[data-kind="day"]');
+  const filters = bar.querySelector('.sp-chip2[data-kind="filters"]');
+  const filtersFragment = "#filters-open";
+  const searchAction = form.getAttribute("action") || "";
+  if (filters && location.hash === filtersFragment) {
+    filters.open = true;
+    history.replaceState(history.state, "", location.pathname + location.search);
+  }
+  const keep = bar.querySelectorAll('.sp-chip2[data-kind="dietall"], .sp-chip2[data-kind="day"]');
   keep.forEach((c) => { c.dataset.defer = "1"; });
   let dirty = false, allow = false;
   form.addEventListener("sp-dirty", () => { dirty = true; });
   form.addEventListener("submit", (e) => {
-    if (allow) { allow = false; return; }
-    if (bar.querySelector('.sp-chip2[data-defer][open]')) { e.preventDefault(); dirty = true; }
+    if (!allow && bar.querySelector('.sp-chip2[data-defer][open]')) {
+      e.preventDefault();
+      dirty = true;
+      return;
+    }
+    allow = false;
+    form.setAttribute("action", filters && filters.open ? searchAction + filtersFragment : searchAction);
   });
   keep.forEach((c) => c.addEventListener("toggle", () => {
     if (!c.open && dirty) { dirty = false; allow = true; form.requestSubmit ? form.requestSubmit() : form.submit(); }

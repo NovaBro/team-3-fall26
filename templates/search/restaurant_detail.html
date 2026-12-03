@@ -62,6 +62,12 @@
         </details>
       </li>
     {% endfor %}
+    {% if score_breakdown.mood_delta %}
+      <li class="healthiness-score__part healthiness-score__part--checkin">
+        <span class="healthiness-score__part-label">Today's check-in</span>
+        <span class="hs-num">{{ score_breakdown.mood_delta|floatformat:"+0" }}</span>
+      </li>
+    {% endif %}
   </ul>
   </details>
   <script>
@@ -131,6 +137,11 @@
         // only the last "Final score" stays final
         var f = dl.querySelectorAll(".hs-l3");
         for (var k = 0; k < f.length - 1; k++) { f[k].classList.remove("hs-l3", "is-result"); f[k].classList.add("hs-l2"); }
+        // This total is one part of the page's Health score, not the Health
+        // score itself (#172), so name it after its part.
+        var partLabel = dl.closest("details") && dl.closest("details").querySelector(".healthiness-score__part-label");
+        var lastRow = f.length ? f[f.length - 1] : null;
+        if (partLabel && lastRow && lastRow.querySelector("dt")) lastRow.querySelector("dt").textContent = partLabel.textContent.trim() + " score";
       });
     })();
   </script>
