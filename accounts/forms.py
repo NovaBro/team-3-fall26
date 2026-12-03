@@ -138,6 +138,12 @@ class SignupForm(UserCreationForm):
         return email
 
 
+class ResendVerificationForm(forms.Form):
+    email = forms.EmailField(
+        label="Email address", widget=forms.EmailInput(attrs={"autocomplete": "email"})
+    )
+
+
 class UserProfileForm(forms.ModelForm):
     email = forms.EmailField(required=False, label="Email address")
 

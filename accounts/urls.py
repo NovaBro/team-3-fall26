@@ -63,6 +63,11 @@ urlpatterns = [
     ),
     path("profile/<str:username>/", views.view_profile, name="view_profile"),
     path("signup/", views.signup, name="signup"),
+    path(
+        "signup/resend-verification/",
+        views.resend_verification,
+        name="resend_verification",
+    ),
     path("login/", ProfileLoginView.as_view(), name="login"),
     path("logout/", views.logout_view, name="logout"),
     path("verify/<str:uidb64>/<str:token>/", views.verify_email, name="verify_email"),
