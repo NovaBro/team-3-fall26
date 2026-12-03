@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load static %}
+{% load static tz %}
 
 {% block title %}Your profile - NYC Food Search{% endblock %}
 
@@ -98,7 +98,7 @@
     <ul class="checkin-history">
       {% for log in mood_history %}
         <li data-id="{{ log.pk }}" data-mood="{{ log.mood|default_if_none:'' }}" data-energy="{{ log.energy_level|default_if_none:'' }}">
-          <span class="checkin-history__when muted">{{ log.created_at|date:"N j, P" }}</span>
+          <span class="checkin-history__when muted">{{ log.created_at|timezone:checkin_timezone|date:"N j, P" }}</span>
           <span class="checkin-history__item">{{ log.mood_icon }}{{ log.mood_display_label }}</span>
           <span class="checkin-history__item">{{ log.energy_icon }}{{ log.energy_display_label }}</span>
           {% if log.is_today %}<button type="button" class="checkin-edit-btn">Edit</button>{% endif %}<form method="post" action="{% url 'accounts:profile' %}" class="checkin-del" onsubmit="return confirm('Delete this check-in?');">{% csrf_token %}<input type="hidden" name="action" value="delete_mood"><input type="hidden" name="log_id" value="{{ log.pk }}"><button type="submit" class="checkin-del-btn">Delete</button></form>{# step229 #}
