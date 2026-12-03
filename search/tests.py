@@ -424,6 +424,42 @@ class RestaurantDetailGoogleTests(TestCase):
         self.assertNotContains(response, "No Google data stored yet")
         self.assertNotContains(response, "Get Google data")
 
+    def test_detail_prefers_full_address_to_a_stale_street(self):
+        address = "43-20 Bell Blvd, Bayside, NY 11361, USA"
+        make_restaurant(
+            "el-rey",
+            "El Rey Del Taco",
+            address=address,
+            street="43 AVENUE",
+            boro="Queens",
+            zipcode="11361",
+            cuisine="Tex-Mex",
+        )
+        response = self.client.get(reverse("search:restaurant_detail", args=["el-rey"]))
+
+        self.assertContains(response, f"Tex-Mex &middot; {address}")
+        self.assertNotContains(response, "43 Avenue, Queens")
+
+    def test_detail_uses_cached_google_address_if_restaurant_address_is_missing(self):
+        Restaurant.objects.filter(place_id="1").update(address=" ")
+        address = "236 E 77th St, New York, NY 10075, USA"
+        PlaceEnrichment.objects.create(
+            kind=GOOGLE, key=google_key("1"), place_id="1", formatted_address=address
+        )
+
+        response = self.client.get(reverse("search:restaurant_detail", args=["1"]))
+
+        self.assertContains(response, address)
+
+    def test_detail_renders_available_address_parts_without_empty_separators(self):
+        Restaurant.objects.filter(place_id="1").update(
+            address="", street="", zipcode=""
+        )
+
+        response = self.client.get(reverse("search:restaurant_detail", args=["1"]))
+
+        self.assertContains(response, '<p class="muted">American &middot; Brooklyn</p>')
+
     def test_refresh_requires_staff(self):
         # Testing Party #176: anonymous / non-staff must not bill Places.
         url = reverse("search:refresh_place", args=["1"])

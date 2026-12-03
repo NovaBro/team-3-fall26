@@ -1298,6 +1298,16 @@ def _restaurant_or_404(place_id, fetch=False):
 def restaurant_detail(request, place_id):
     restaurant = _restaurant_or_404(place_id, fetch=True)
     place = _place_for_detail(place_id)
+    address = restaurant.address.strip() or (
+        place.formatted_address.strip() if place else ""
+    )
+    if not address:
+        parts = (
+            restaurant.street.strip(),
+            restaurant.boro.strip(),
+            restaurant.zipcode.strip(),
+        )
+        address = ", ".join(filter(None, parts))
     menu_picks, menustat_name = top_low_calorie_meals(restaurant.name, limit=5)
     back_url, back_label, from_top_picks = _back_link(request)
     viewer_coords = user_latlng(request.user) if request.user.is_authenticated else None
@@ -1317,9 +1327,7 @@ def restaurant_detail(request, place_id):
         {
             "place_id": place_id,
             "name": restaurant.name,
-            "boro": restaurant.boro,
-            "street": restaurant.street,
-            "zipcode": restaurant.zipcode,
+            "address": address,
             "cuisine": restaurant.cuisine,
             "score_chips": __import__(
                 "search.score_chips", fromlist=["build_chips"]
