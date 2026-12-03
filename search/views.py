@@ -27,6 +27,7 @@ from django.http import Http404, JsonResponse, QueryDict
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.urls import reverse
+from django.views.decorators.vary import vary_on_headers
 from django.views.decorators.http import require_POST
 
 from accounts.checkin import DEFAULT_HEADLINE, picker_context, todays_log
@@ -711,8 +712,8 @@ def _top_picks(request, count=3, boro=""):
     # With a mood check-in, rule-based scores (including mood/energy) win the
     # final order; Claude may still have shortlisted and attached ai_reason.
     if ranked_by_claude and mood_check_in is None:
-        return _attach_photos(picks[:count])
-    return _attach_photos(pick_top(picks, count))
+        return picks[:count]
+    return pick_top(picks, count)
 
 
 def _attach_photos(picks):
@@ -876,14 +877,7 @@ def _explore_rows(request=None, boro=""):
 TOP_PICKS_SESSION_KEY = "top_picks_today"
 
 
-def _is_first_page(page):
-    """True for page 1, a missing page, or one Paginator would turn into 1."""
-    try:
-        return int(page or 1) <= 1
-    except (TypeError, ValueError):
-        return True
-
-
+@vary_on_headers("X-Explore-Page")
 def home(request):
     selected_boro = request.GET.get("boro", "").strip()
     borough_options = list(
@@ -897,20 +891,24 @@ def home(request):
     restaurant_rows = _explore_rows(request, selected_boro)
     if selected_boro:
         restaurant_rows = restaurant_rows.filter(boro__iexact=selected_boro)
-    # Top 3 picks – only on the first page so paginated browsing stays fast.
-    # With a borough selected, the picks come from that borough. Today's picks
-    # are left out of Explore more on every page, so each page shows 16 cards
-    # with no repeats: page 1 remembers them in the session for later pages.
+    # In-place pagination keeps the Top picks already visible in the browser.
+    # Full home visits render them at any Explore page.
+    explore_only = request.headers.get("X-Explore-Page") == "1"
     top_picks = []
     seed = _ranking_seed(request, selected_boro)
-    if _is_first_page(request.GET.get("page")):
-        top_picks = _top_picks(request, count=3, boro=selected_boro)
-        shown = [pick["place_id"] for pick in top_picks]
-        request.session[TOP_PICKS_SESSION_KEY] = {"seed": seed, "place_ids": shown}
+    saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
+    if not explore_only or saved.get("seed") != seed:
+        picks = _top_picks(request, count=3, boro=selected_boro)
+        excluded_ids = [pick["place_id"] for pick in picks]
+        request.session[TOP_PICKS_SESSION_KEY] = {
+            "seed": seed,
+            "place_ids": excluded_ids,
+        }
+        if not explore_only and picks:
+            top_picks = _attach_photos(picks)
     else:
-        saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
-        shown = saved.get("place_ids", []) if saved.get("seed") == seed else []
-    restaurant_rows = restaurant_rows.exclude(place_id__in=shown)
+        excluded_ids = saved.get("place_ids", [])
+    restaurant_rows = restaurant_rows.exclude(place_id__in=excluded_ids)
     page_obj = Paginator(restaurant_rows, 16).get_page(request.GET.get("page"))
     restaurants = list(page_obj.object_list)
     liked = set()
@@ -948,6 +946,7 @@ def home(request):
             "borough_options": borough_options,
             "selected_boro": selected_boro,
             "top_picks": top_picks,
+            "has_top_picks": bool(excluded_ids),
             "picks_date": _today(),
             "personalized_picks": personalized_picks,
             "top_picks_subtitle": _top_picks_subtitle(personalized_picks, today_mood),

@@ -453,7 +453,7 @@ class BoroughTopPicksTests(TestCase):
         self.assertContains(response, '<option value="">New York</option>')
         self.assertNotContains(response, "selected>")
 
-    def test_no_top_picks_after_page_one(self):
+    def test_full_home_page_two_keeps_top_picks_and_current_borough_menu(self):
         for n in range(20):
             make_restaurant(
                 str(8000 + n),
@@ -466,7 +466,12 @@ class BoroughTopPicksTests(TestCase):
         response = self.client.get(
             reverse("search:home"), {"boro": "Brooklyn", "page": 2}
         )
-        self.assertEqual(response.context["top_picks"], [])
+        self.assertEqual(response.context["page_obj"].number, 2)
+        self.assertEqual(len(response.context["top_picks"]), 3)
+        self.assertContains(response, 'class="top-picks__boro"')
+        self.assertContains(response, '<option value="Brooklyn" selected>')
+        self.assertNotContains(response, 'class="home-location"')
+        self.assertIn("X-Explore-Page", response.headers["Vary"])
 
     def test_home_borough_extras_only_when_it_matches(self):
         user = User.objects.create_user("lee", "lee@example.com", "pw-12345!")
