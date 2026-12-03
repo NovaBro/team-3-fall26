@@ -1155,10 +1155,14 @@
       mapOptions.zoom = 10;
     }
 
-    // 58: keep view: reopen where the map was before the filter reload.
+    // Preserve the camera on reload or pagination within the same search.
+    const filters = new URLSearchParams(location.search);
+    filters.delete("page");
+    filters.sort();
+    const filterQuery = filters.toString();
     try {
       const saved = JSON.parse(sessionStorage.getItem("sp-map-view") || "null");
-      if (saved && Array.isArray(saved.center)) {
+      if (saved?.filterQuery === filterQuery && Array.isArray(saved.center)) {
         delete mapOptions.bounds;
         delete mapOptions.fitBoundsOptions;
         mapOptions.center = saved.center;
@@ -1189,7 +1193,11 @@
     state.map.on("moveend", () => {
       try {
         const ctr = state.map.getCenter();
-        sessionStorage.setItem("sp-map-view", JSON.stringify({ center: [ctr.lng, ctr.lat], zoom: state.map.getZoom() }));
+        sessionStorage.setItem("sp-map-view", JSON.stringify({
+          filterQuery,
+          center: [ctr.lng, ctr.lat],
+          zoom: state.map.getZoom(),
+        }));
       } catch (e) { /* ignore */ }
     });
     state.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
