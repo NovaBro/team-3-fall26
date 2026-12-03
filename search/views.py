@@ -20,9 +20,11 @@ from django.db.models import (
     F,
     IntegerField,
     Q,
+    Value,
     When,
+    Window,
 )
-from django.db.models.functions import Mod
+from django.db.models.functions import Coalesce, Lower, Mod, NullIf, RowNumber, Trim
 from django.http import Http404, JsonResponse, QueryDict
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -879,6 +881,34 @@ def _explore_rows(request=None, boro=""):
     return _ranked_rows(multiplier, prefs, profile).order_by(*RANK_ORDER)
 
 
+def _one_per_chain(rows, shown_ids=()):
+    """Explore more lists a chain once, at its best-ranked branch (#183).
+
+    Branches of a chain already shown in Top picks are left out too, so a name
+    appears at most once on the Home page. Rows are ranked as in RANK_ORDER.
+    """
+    shown_names = {
+        name.casefold()
+        for name in Restaurant.objects.filter(place_id__in=list(shown_ids))
+        .exclude(name="")
+        .values_list("name", flat=True)
+    }
+    if shown_names:
+        same_name = Q()
+        for name in shown_names:
+            same_name |= Q(name__iexact=name)
+        rows = rows.exclude(same_name)
+    # A nameless row is its own "chain", so such rows are never merged.
+    chain = Coalesce(NullIf(Lower(Trim("name")), Value("")), "place_id")
+    return rows.annotate(
+        branch_number=Window(
+            RowNumber(),
+            partition_by=chain,
+            order_by=[F("rank").desc(), F("order_key").asc(), F("place_id").asc()],
+        )
+    ).filter(branch_number=1)
+
+
 TOP_PICKS_SESSION_KEY = "top_picks_today"
 
 
@@ -914,6 +944,7 @@ def home(request):
     else:
         excluded_ids = saved.get("place_ids", [])
     restaurant_rows = restaurant_rows.exclude(place_id__in=excluded_ids)
+    restaurant_rows = _one_per_chain(restaurant_rows, excluded_ids)
     page_obj = Paginator(restaurant_rows, 16).get_page(request.GET.get("page"))
     restaurants = list(page_obj.object_list)
     liked = set()
