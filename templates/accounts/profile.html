@@ -23,6 +23,7 @@
       {% for error in fixed_form.picture.errors %}
         <p class="field-errors">{{ error }}</p>
       {% endfor %}
+      <p class="field-errors" id="id_picture_error" role="alert" hidden></p>{# #196 #}
     </div>
     <div class="account-info">
       {% with display_name=profile.name|default:request.user.get_full_name %}
@@ -230,14 +231,33 @@
 <script src="{% static 'search/food_picker.js' %}?v=1"></script>
 <script>
   // Choosing a profile photo (Account details) saves the profile form at once.
+  // A file that is not an image is flagged here and not auto-saved (#196); it
+  // stays selected, so pressing Save profile still gets the server's error.
   (function () {
     var photo = document.getElementById("id_picture");
     var form = document.getElementById("profile-form");
+    var error = document.getElementById("id_picture_error");
     if (!photo || !form) return;
-    photo.addEventListener("change", function () {
-      if (!photo.files.length) return;
+    function reject() {
+      if (!error) return;
+      error.textContent = "That file is not an image. Choose a JPG or PNG photo.";
+      error.hidden = false;
+    }
+    function submit() {
       var save = form.querySelector('[name="action"][value="save_fixed"]');
       if (form.requestSubmit) form.requestSubmit(save); else save.click();
+    }
+    photo.addEventListener("change", function () {
+      if (error) error.hidden = true;
+      if (!photo.files.length) return;
+      var file = photo.files[0];
+      if (!/^image\//.test(file.type || "")) { reject(); return; }
+      if (!window.createImageBitmap) { submit(); return; }
+      // A renamed text file still reports image/*; make sure it decodes.
+      createImageBitmap(file).then(function (bitmap) {
+        if (bitmap.close) bitmap.close();
+        submit();
+      }, reject);
     });
   })();
 </script>
