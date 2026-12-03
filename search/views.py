@@ -422,6 +422,14 @@ def _feedback_prefs(request):
     return build_feedback_prefs(explicit, star_ratings)
 
 
+def _pick_feedback_values(user_id, picks):
+    return dict(
+        RecommendationFeedback.objects.filter(
+            user_id=user_id, place_id__in=[pick["place_id"] for pick in picks]
+        ).values_list("place_id", "value")
+    )
+
+
 # Gyms and studios with a juice bar can be listed as restaurants, but they are
 # not places to eat out, so Top picks skip names with these whole words.
 NOT_A_RESTAURANT_NAME = r"\b(FITNESS|GYM|YOGA|PILATES)\b"
@@ -626,11 +634,7 @@ def _top_picks(request, count=3, boro=""):
         return []
     feedback_values = {}
     if user_id is not None:
-        feedback_values = dict(
-            RecommendationFeedback.objects.filter(
-                user_id=user_id, place_id__in=[p["place_id"] for p in picks]
-            ).values_list("place_id", "value")
-        )
+        feedback_values = _pick_feedback_values(user_id, picks)
 
     for pick in picks:
         google = pick["google"] = google_card(pick)
@@ -1058,6 +1062,10 @@ def rerank_top_picks(request):
         top_picks = _attach_photos(pick_top(scored, 3))
     else:
         top_picks = []
+    # The cached ranking may predate a Like or unlike. Render the saved state.
+    feedback_values = _pick_feedback_values(user_id, top_picks)
+    for pick in top_picks:
+        pick["feedback"] = feedback_values.get(pick["place_id"], 0)
     request.session[TOP_PICKS_SESSION_KEY] = {
         "seed": seed,
         "place_ids": [pick["place_id"] for pick in top_picks],
