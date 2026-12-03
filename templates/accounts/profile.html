@@ -192,12 +192,15 @@
     var out = document.getElementById("id_bmi");
     if (!weight || !height || !out) return;
     function update() {
-      var w = parseFloat(weight.value);
-      var h = parseFloat(height.value);
-      out.value = w > 0 && h > 0 ? (703 * w / (h * h)).toFixed(1) : "";
+      var h = height.valueAsNumber;
+      var value = 703 * weight.valueAsNumber / (h * h);
+      var valid = weight.validity.valid && height.validity.valid &&
+        value >= Number(out.dataset.bmiMin) && value <= Number(out.dataset.bmiMax);
+      out.value = valid ? value.toFixed(1) : "";
     }
     weight.addEventListener("input", update);
     height.addEventListener("input", update);
+    update();
   })();
 </script>
 {% endblock %}
