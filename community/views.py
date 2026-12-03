@@ -170,6 +170,26 @@ def _comment_dict(
     return payload
 
 
+def _recent_comments(subject):
+    """The newest COMMENT_LIMIT comments, oldest first (#184).
+
+    Taking the oldest ones instead would hide every comment past the limit.
+    A recent reply keeps its thread by pulling in its parent comment even
+    when the parent is older than the limit.
+    """
+    recent = list(
+        subject.comments.select_related("parent", "google_review").order_by(
+            "-created_at", "-pk"
+        )[:COMMENT_LIMIT]
+    )
+    by_id = {comment.pk: comment for comment in recent}
+    for comment in recent:
+        parent = comment.parent
+        if parent is not None and parent.subject_id == subject.pk:
+            by_id.setdefault(parent.pk, parent)
+    return sorted(by_id.values(), key=lambda item: (item.created_at, item.pk))
+
+
 def panel_payload(request, subject):
     stats = subject.ratings.aggregate(average=Avg("score"), count=Count("id"))
     user_rating = None
@@ -179,11 +199,7 @@ def panel_payload(request, subject):
             .values_list("score", flat=True)
             .first()
         )
-    comments = list(
-        subject.comments.select_related("parent", "google_review").order_by(
-            "created_at"
-        )[:COMMENT_LIMIT]
-    )
+    comments = _recent_comments(subject)
     viewer_id = request.user.id if request.user.is_authenticated else None
     photos = list(subject.photos.select_related("comment").all()[:PHOTO_LIMIT])
     labels = _author_labels(
@@ -374,13 +390,31 @@ def comment(request, kind, key):
         return JsonResponse(
             {"error": "A reply cannot also target a Google review."}, status=400
         )
-    created = UserComment.objects.create(
-        subject=subject,
-        parent=parent,
-        google_review=google_review,
-        user_id=request.user.id,
-        text=text,
-    )
+    created = None
+    if parent is None and google_review is None:
+        # One Healthy Eats review per user per place (#171): a new review
+        # updates the earlier one, so its replies and photos stay attached.
+        created = (
+            UserComment.objects.filter(
+                subject=subject,
+                user_id=request.user.id,
+                parent__isnull=True,
+                google_review__isnull=True,
+            )
+            .order_by("-created_at", "-pk")
+            .first()
+        )
+        if created is not None:
+            created.text = text
+            created.save(update_fields=["text"])
+    if created is None:
+        created = UserComment.objects.create(
+            subject=subject,
+            parent=parent,
+            google_review=google_review,
+            user_id=request.user.id,
+            text=text,
+        )
     payload = panel_payload(request, subject)
     payload["created_comment_id"] = created.id
     return JsonResponse(payload)

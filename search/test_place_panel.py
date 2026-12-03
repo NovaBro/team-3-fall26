@@ -21,7 +21,10 @@ class PlacePanelTests(TestCase):
         HealthScore.objects.create(place_id="p1", score=0.86)
         response = self.client.get(reverse("search:place_panel"), {"key": "google:p1"})
         self.assertContains(response, "Green Bowl")
-        self.assertContains(response, ">86</span>", html=False)
+        # The panel shows the same final Health score as the restaurant page,
+        # not the raw 86 review score (#172).
+        self.assertContains(response, 'class="hs-ring"')
+        self.assertNotContains(response, ">86</span>", html=False)
         self.assertContains(response, "Directions")
 
     def test_market_panel_uses_given_name(self):

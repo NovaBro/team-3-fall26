@@ -136,8 +136,10 @@
           <div class="sp-seg">{% for choice in form.price %}<label>{{ choice.tag }}<span>{{ choice.choice_label }}</span></label>{% endfor %}</div>
           <p class="sp-cap">Rating</p>
           <div class="sp-seg"><label><input type="radio" name="min_rating" value="3.5"{% if form.min_rating.value == "3.5" %} checked{% endif %}><span>3.5+</span></label><label><input type="radio" name="min_rating" value="4"{% if form.min_rating.value == "4" %} checked{% endif %}><span>4.0+</span></label><label><input type="radio" name="min_rating" value="4.5"{% if form.min_rating.value == "4.5" %} checked{% endif %}><span>4.5+</span></label></div>
+          {% if health_thresholds %}
           <p class="sp-cap">Health score</p>
-          <div class="sp-seg"><label><input type="radio" name="min_health" value="40"{% if form.min_health.value == "40" %} checked{% endif %}><span>40+</span></label><label><input type="radio" name="min_health" value="70"{% if form.min_health.value == "70" %} checked{% endif %}><span>70+</span></label><label><input type="radio" name="min_health" value="85"{% if form.min_health.value == "85" %} checked{% endif %}><span>85+</span></label></div>
+          <div class="sp-seg">{% for value in health_thresholds %}<label><input type="radio" name="min_health" value="{{ value }}"{% if form.min_health.value == value|stringformat:"s" %} checked{% endif %}><span>{{ value }}+</span></label>{% endfor %}</div>
+          {% endif %}
         </div>
       </details>
     </div>
@@ -166,8 +168,8 @@
 
 {% block scripts %}
 <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
-<script src="{% static 'search/search_page.js' %}?v=18"></script>
-<script src="{% static 'search/combined_map.js' %}?v=220" defer></script>
+<script src="{% static 'search/search_page.js' %}?v=19"></script>
+<script src="{% static 'search/combined_map.js' %}?v=221" defer></script>
 
 
 <script>

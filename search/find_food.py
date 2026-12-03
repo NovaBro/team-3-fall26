@@ -31,6 +31,26 @@ from restaurants.places import (
 from search.forms import MARKET_DAYS
 from search.models import FarmersMarket, HealthyStore
 
+HEALTH_THRESHOLDS = (40, 70, 85)
+
+
+def available_health_thresholds(selected=""):
+    """Health-score filter options that can match at least one restaurant.
+
+    The highest AI score in the pool can sit below the top option (#206), so a
+    threshold above it would always show "No results". A threshold that is
+    already selected (an old link) stays listed so the page can show it.
+    """
+    from community.models import HealthScore
+
+    top = HealthScore.objects.aggregate(top=Max("score"))["top"] or 0
+    return [
+        value
+        for value in HEALTH_THRESHOLDS
+        if value / 100 <= top or str(value) == str(selected)
+    ]
+
+
 NYC_LATITUDE_RANGE = (40.3, 41.1)
 NYC_LONGITUDE_RANGE = (-74.3, -73.6)
 FARMERS_MARKET_LOCATION_OVERRIDES = {
