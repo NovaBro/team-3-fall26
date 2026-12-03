@@ -341,7 +341,7 @@ body:has(.sp) { overflow: hidden; }
 .sp-map-locate svg { display: block; margin: auto; }
 .sp-map .maplibregl-marker:not(.user-location-dot) { display: none !important; }
 .sp-locate { display: none !important; }
-.sp-chip:has(#use-location), .sp-chip[data-label="Borough"] { display: none !important; }
+.sp-chip[data-label="Borough"] { display: none !important; }
 
 /* 57: filter chips v2. */
 .sp-chip2 summary { display: inline-flex; align-items: center; gap: 6px; }

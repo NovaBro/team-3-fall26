@@ -2,7 +2,7 @@ import hashlib
 import logging
 from collections import Counter
 from datetime import datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -27,6 +27,7 @@ from django.http import Http404, JsonResponse, QueryDict
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.urls import reverse
+from django.views.decorators.vary import vary_on_headers
 from django.views.decorators.http import require_POST
 
 from accounts.checkin import DEFAULT_HEADLINE, picker_context, todays_log
@@ -44,7 +45,7 @@ from community.models import (
     UserRating,
 )
 from restaurants.diet_filters import ALLERGY_CHOICES, HOMEPAGE_DIET_CHOICES
-from restaurants.places import PlacesError
+from restaurants.places import PlacesError, outside_nyc_bounds
 from search import ai_scores, find_food, menu_estimate, reason_writer, what_to_order
 from search.cook_at_home import (
     cook_at_home_picks,
@@ -156,6 +157,7 @@ def index(request):
         "location": None,
         "store_types": STORE_TYPE_CHOICES,
         "diet_pills": HOMEPAGE_DIET_CHOICES,
+        "home_back_url": _search_home_back_url(request.GET),
     }
     if form.is_valid():
         context.update(_find_food(form))
@@ -421,6 +423,14 @@ def _feedback_prefs(request):
     return build_feedback_prefs(explicit, star_ratings)
 
 
+def _pick_feedback_values(user_id, picks):
+    return dict(
+        RecommendationFeedback.objects.filter(
+            user_id=user_id, place_id__in=[pick["place_id"] for pick in picks]
+        ).values_list("place_id", "value")
+    )
+
+
 # Gyms and studios with a juice bar can be listed as restaurants, but they are
 # not places to eat out, so Top picks skip names with these whole words.
 NOT_A_RESTAURANT_NAME = r"\b(FITNESS|GYM|YOGA|PILATES)\b"
@@ -625,11 +635,7 @@ def _top_picks(request, count=3, boro=""):
         return []
     feedback_values = {}
     if user_id is not None:
-        feedback_values = dict(
-            RecommendationFeedback.objects.filter(
-                user_id=user_id, place_id__in=[p["place_id"] for p in picks]
-            ).values_list("place_id", "value")
-        )
+        feedback_values = _pick_feedback_values(user_id, picks)
 
     for pick in picks:
         google = pick["google"] = google_card(pick)
@@ -693,7 +699,7 @@ def _top_picks(request, count=3, boro=""):
         pick["place_lat"] = place_lat
         pick["place_lng"] = place_lng
         pick["score"] = score
-        pick["health"] = round(score)  # 94: adjusted score on the Top picks tag
+        pick["health"] = max(0, min(100, round(score)))  # 94: adjusted score, 0-100
         pick["reason_tags"] = tags
         pick["calorie_score"] = calorie
         pick["confidence"] = breakdown["confidence"]
@@ -711,8 +717,8 @@ def _top_picks(request, count=3, boro=""):
     # With a mood check-in, rule-based scores (including mood/energy) win the
     # final order; Claude may still have shortlisted and attached ai_reason.
     if ranked_by_claude and mood_check_in is None:
-        return _attach_photos(picks[:count])
-    return _attach_photos(pick_top(picks, count))
+        return picks[:count]
+    return pick_top(picks, count)
 
 
 def _attach_photos(picks):
@@ -876,14 +882,7 @@ def _explore_rows(request=None, boro=""):
 TOP_PICKS_SESSION_KEY = "top_picks_today"
 
 
-def _is_first_page(page):
-    """True for page 1, a missing page, or one Paginator would turn into 1."""
-    try:
-        return int(page or 1) <= 1
-    except (TypeError, ValueError):
-        return True
-
-
+@vary_on_headers("X-Explore-Page")
 def home(request):
     selected_boro = request.GET.get("boro", "").strip()
     borough_options = list(
@@ -897,20 +896,24 @@ def home(request):
     restaurant_rows = _explore_rows(request, selected_boro)
     if selected_boro:
         restaurant_rows = restaurant_rows.filter(boro__iexact=selected_boro)
-    # Top 3 picks – only on the first page so paginated browsing stays fast.
-    # With a borough selected, the picks come from that borough. Today's picks
-    # are left out of Explore more on every page, so each page shows 16 cards
-    # with no repeats: page 1 remembers them in the session for later pages.
+    # In-place pagination keeps the Top picks already visible in the browser.
+    # Full home visits render them at any Explore page.
+    explore_only = request.headers.get("X-Explore-Page") == "1"
     top_picks = []
     seed = _ranking_seed(request, selected_boro)
-    if _is_first_page(request.GET.get("page")):
-        top_picks = _top_picks(request, count=3, boro=selected_boro)
-        shown = [pick["place_id"] for pick in top_picks]
-        request.session[TOP_PICKS_SESSION_KEY] = {"seed": seed, "place_ids": shown}
+    saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
+    if not explore_only or saved.get("seed") != seed:
+        picks = _top_picks(request, count=3, boro=selected_boro)
+        excluded_ids = [pick["place_id"] for pick in picks]
+        request.session[TOP_PICKS_SESSION_KEY] = {
+            "seed": seed,
+            "place_ids": excluded_ids,
+        }
+        if not explore_only and picks:
+            top_picks = _attach_photos(picks)
     else:
-        saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
-        shown = saved.get("place_ids", []) if saved.get("seed") == seed else []
-    restaurant_rows = restaurant_rows.exclude(place_id__in=shown)
+        excluded_ids = saved.get("place_ids", [])
+    restaurant_rows = restaurant_rows.exclude(place_id__in=excluded_ids)
     page_obj = Paginator(restaurant_rows, 16).get_page(request.GET.get("page"))
     restaurants = list(page_obj.object_list)
     liked = set()
@@ -948,6 +951,7 @@ def home(request):
             "borough_options": borough_options,
             "selected_boro": selected_boro,
             "top_picks": top_picks,
+            "has_top_picks": bool(excluded_ids),
             "picks_date": _today(),
             "personalized_picks": personalized_picks,
             "top_picks_subtitle": _top_picks_subtitle(personalized_picks, today_mood),
@@ -966,7 +970,7 @@ def home(request):
 
 
 def _apply_mood_overlay_to_pool(pool, mood_check_in, user_lat=None, user_lng=None):
-    """Return copies of cached picks with score/tags refreshed via mood_overlay."""
+    """Refresh the cached picks' ranking score, Health+ badge and mood tags."""
     refreshed = []
     for raw in pool:
         pick = dict(raw)
@@ -983,6 +987,7 @@ def _apply_mood_overlay_to_pool(pool, mood_check_in, user_lat=None, user_lng=Non
         )
         base = float(pick.get("base_score") or 0.0)
         pick["score"] = base + delta
+        pick["health"] = max(0, min(100, round(pick["score"])))
         base_tags = list(pick.get("base_reason_tags") or [])
         pick["reason_tags"] = list(dict.fromkeys([*base_tags, *mood_tags]))
         refreshed.append(pick)
@@ -1059,6 +1064,10 @@ def rerank_top_picks(request):
         top_picks = _attach_photos(pick_top(scored, 3))
     else:
         top_picks = []
+    # The cached ranking may predate a Like or unlike. Render the saved state.
+    feedback_values = _pick_feedback_values(user_id, top_picks)
+    for pick in top_picks:
+        pick["feedback"] = feedback_values.get(pick["place_id"], 0)
     request.session[TOP_PICKS_SESSION_KEY] = {
         "seed": seed,
         "place_ids": [pick["place_id"] for pick in top_picks],
@@ -1224,19 +1233,39 @@ def _reason_blurb(place_id, restaurant=None, place=None):
     return text
 
 
+def _home_back_url(boro, page):
+    url = reverse("search:home")
+    params = {key: value for key, value in (("boro", boro), ("page", page)) if value}
+    return f"{url}?{urlencode(params)}" if params else url
+
+
+def _search_home_back_url(params):
+    if params.get("from") == "home":
+        return _home_back_url(params.get("home_boro"), params.get("home_page"))
+    return ""
+
+
 def _back_link(request):
     """Where "Back" on a detail page goes: Top picks if we came from there."""
     # 168: back to the same search (filters kept).
     back = request.GET.get("back", "")
+    if not back and request.GET.get("from") != "home":
+        # Keyboard navigation may open the detail URL without a back parameter.
+        referer = request.headers.get("Referer", "")
+        if url_has_allowed_host_and_scheme(referer, allowed_hosts={request.get_host()}):
+            source = urlsplit(referer)
+            back = urlunsplit(("", "", source.path, source.query, ""))
     if back.startswith("/search/") and url_has_allowed_host_and_scheme(
         back, allowed_hosts={request.get_host()}
     ):
+        home_url = _search_home_back_url(QueryDict(urlsplit(back).query))
+        if home_url:
+            return home_url, "Back to Top picks", True
         return back, "Back to search", False
     if request.GET.get("from") != "home":
         return reverse("search:index"), "Back to search", False
-    params = {key: request.GET[key] for key in ("boro", "page") if request.GET.get(key)}
-    url = reverse("search:home")
-    return (f"{url}?{urlencode(params)}" if params else url), "Back to Top picks", True
+    url = _home_back_url(request.GET.get("boro"), request.GET.get("page"))
+    return url, "Back to Top picks", True
 
 
 GOOGLE_MISS_SECONDS = 600  # after a failed fetch, wait before trying again
@@ -1291,7 +1320,9 @@ def _restaurant_or_404(place_id, fetch=False):
     restaurant = Restaurant.objects.filter(place_id=place_id).first()
     if restaurant is None and fetch and _fetch_place(place_id):
         restaurant = Restaurant.objects.filter(place_id=place_id).first()
-    if restaurant is None:
+    if restaurant is None or outside_nyc_bounds(
+        restaurant.latitude, restaurant.longitude
+    ):
         raise Http404("Restaurant not found")
     return restaurant
 
@@ -1299,6 +1330,16 @@ def _restaurant_or_404(place_id, fetch=False):
 def restaurant_detail(request, place_id):
     restaurant = _restaurant_or_404(place_id, fetch=True)
     place = _place_for_detail(place_id)
+    address = restaurant.address.strip() or (
+        place.formatted_address.strip() if place else ""
+    )
+    if not address:
+        parts = (
+            restaurant.street.strip(),
+            restaurant.boro.strip(),
+            restaurant.zipcode.strip(),
+        )
+        address = ", ".join(filter(None, parts))
     menu_picks, menustat_name = top_low_calorie_meals(restaurant.name, limit=5)
     back_url, back_label, from_top_picks = _back_link(request)
     viewer_coords = user_latlng(request.user) if request.user.is_authenticated else None
@@ -1318,9 +1359,7 @@ def restaurant_detail(request, place_id):
         {
             "place_id": place_id,
             "name": restaurant.name,
-            "boro": restaurant.boro,
-            "street": restaurant.street,
-            "zipcode": restaurant.zipcode,
+            "address": address,
             "cuisine": restaurant.cuisine,
             "score_chips": __import__(
                 "search.score_chips", fromlist=["build_chips"]

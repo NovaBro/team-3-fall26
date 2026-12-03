@@ -1,11 +1,12 @@
 {% extends "base.html" %}
-{% load static %}
+{% load static tz %}
 
 {% block title %}Your profile - NYC Food Search{% endblock %}
 
 {% block content %}
 <h1>Your profile</h1>
 <p class="muted">Your answers help us tailor restaurant and menu recommendations.</p>
+<p><a href="#liked-places">Saved places</a></p>
 
 <section class="form-section">
   <h2>Account details</h2>
@@ -22,9 +23,10 @@
       {% for error in fixed_form.picture.errors %}
         <p class="field-errors">{{ error }}</p>
       {% endfor %}
+      <p class="field-errors" id="id_picture_error" role="alert" hidden></p>{# #196 #}
     </div>
     <div class="account-info">
-      {% with display_name=fixed_form.instance.name|default:request.user.get_full_name %}
+      {% with display_name=profile.name|default:request.user.get_full_name %}
         <p class="account-info__name">
           {% if display_name %}{{ display_name }}{% else %}{{ request.user.username }} <span class="account-info__note">· name not set</span>{% endif %}
         </p>
@@ -98,10 +100,18 @@
     <ul class="checkin-history">
       {% for log in mood_history %}
         <li data-id="{{ log.pk }}" data-mood="{{ log.mood|default_if_none:'' }}" data-energy="{{ log.energy_level|default_if_none:'' }}">
-          <span class="checkin-history__when muted">{{ log.created_at|date:"N j, P" }}</span>
+          <span class="checkin-history__when muted">{{ log.created_at|timezone:checkin_timezone|date:"N j, P" }}</span>
           <span class="checkin-history__item">{{ log.mood_icon }}{{ log.mood_display_label }}</span>
           <span class="checkin-history__item">{{ log.energy_icon }}{{ log.energy_display_label }}</span>
-          {% if log.is_today %}<button type="button" class="checkin-edit-btn">Edit</button>{% endif %}<form method="post" action="{% url 'accounts:profile' %}" class="checkin-del" onsubmit="return confirm('Delete this check-in?');">{% csrf_token %}<input type="hidden" name="action" value="delete_mood"><input type="hidden" name="log_id" value="{{ log.pk }}"><button type="submit" class="checkin-del-btn">Delete</button></form>{# step229 #}
+          <div class="checkin-history__actions">
+            {% if log.is_today %}<button type="button" class="checkin-edit-btn">Edit</button>{% endif %}
+            <form method="post" action="{% url 'accounts:profile' %}" class="checkin-del" onsubmit="return confirm('Delete this check-in?');">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="delete_mood">
+              <input type="hidden" name="log_id" value="{{ log.pk }}">
+              <button type="submit" class="checkin-del-btn">Delete</button>
+            </form>
+          </div>
         </li>
       {% endfor %}
     </ul>
@@ -158,20 +168,96 @@
     {% endif %}
   })();
 </script>
+
+<section class="liked-places form-section" id="liked-places">
+  <h2>Liked places <span class="liked-places__count">{{ liked_places|length }}</span></h2>
+  <p class="muted liked-places__note">Only you can see this list. Liking a place brings similar places into your Top picks.</p>
+  {% if liked_places %}
+    <form method="post" action="{% url 'accounts:delete_liked_places' %}">
+      {% csrf_token %}
+      <ul class="liked-places__list">
+        {% for place in liked_places %}
+          <li>
+            <input type="checkbox" name="place_id" value="{{ place.place_id }}"
+                   id="liked-{{ place.place_id }}"
+                   aria-label="Select {{ place.name|default:place.place_id|title }}">
+            <a href="{% url 'search:restaurant_detail' place.place_id %}">{{ place.name|default:place.place_id|title }}</a>
+            {% if place.cuisine %}<span class="liked-places__cuisine">{{ place.cuisine }}</span>{% endif %}
+            <span class="muted liked-places__date">{{ place.updated_at|date:"M j" }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+      <div class="liked-places__actions">
+        <button type="submit" class="btn btn--ghost" name="action" value="delete_selected">Delete selected</button>
+        <button type="submit" class="btn btn--ghost btn--danger" name="action" value="delete_all"
+                onclick="return confirm('Remove all liked places?');">Delete all</button>
+      </div>
+    </form>
+  {% else %}
+    <p class="muted">No liked places yet. Press &#9825; on a restaurant to save it here.</p>
+  {% endif %}
+</section>
+
+<section class="liked-places liked-places--hidden form-section" id="not-interested">
+  <h2>Not interested <span class="liked-places__count">{{ hidden_places|length }}</span></h2>
+  <p class="muted liked-places__note">Only you can see this list. These places stay out of your Top picks and Explore more until you show them again.</p>
+  {% if hidden_places %}
+    <form method="post" action="{% url 'accounts:restore_hidden_places' %}">
+      {% csrf_token %}
+      <ul class="liked-places__list">
+        {% for place in hidden_places %}
+          <li>
+            <input type="checkbox" name="place_id" value="{{ place.place_id }}"
+                   id="hidden-{{ place.place_id }}"
+                   aria-label="Select {{ place.name|default:place.place_id|title }}">
+            <a href="{% url 'search:restaurant_detail' place.place_id %}">{{ place.name|default:place.place_id|title }}</a>
+            {% if place.cuisine %}<span class="liked-places__cuisine">{{ place.cuisine }}</span>{% endif %}
+            <span class="muted liked-places__date">{{ place.updated_at|date:"M j" }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+      <div class="liked-places__actions">
+        <button type="submit" class="btn btn--ghost" name="action" value="show_selected">Show again</button>
+        <button type="submit" class="btn btn--ghost" name="action" value="show_all">Show all again</button>
+      </div>
+    </form>
+  {% else %}
+    <p class="muted">Nothing hidden. Places you mark Not interested appear here.</p>
+  {% endif %}
+</section>
 {% endblock %}
 
 {% block scripts %}
 <script src="{% static 'search/food_picker.js' %}?v=1"></script>
 <script>
   // Choosing a profile photo (Account details) saves the profile form at once.
+  // A file that is not an image is flagged here and not auto-saved (#196); it
+  // stays selected, so pressing Save profile still gets the server's error.
   (function () {
     var photo = document.getElementById("id_picture");
     var form = document.getElementById("profile-form");
+    var error = document.getElementById("id_picture_error");
     if (!photo || !form) return;
-    photo.addEventListener("change", function () {
-      if (!photo.files.length) return;
+    function reject() {
+      if (!error) return;
+      error.textContent = "That file is not an image. Choose a JPG or PNG photo.";
+      error.hidden = false;
+    }
+    function submit() {
       var save = form.querySelector('[name="action"][value="save_fixed"]');
       if (form.requestSubmit) form.requestSubmit(save); else save.click();
+    }
+    photo.addEventListener("change", function () {
+      if (error) error.hidden = true;
+      if (!photo.files.length) return;
+      var file = photo.files[0];
+      if (!/^image\//.test(file.type || "")) { reject(); return; }
+      if (!window.createImageBitmap) { submit(); return; }
+      // A renamed text file still reports image/*; make sure it decodes.
+      createImageBitmap(file).then(function (bitmap) {
+        if (bitmap.close) bitmap.close();
+        submit();
+      }, reject);
     });
   })();
 </script>
@@ -184,12 +270,15 @@
     var out = document.getElementById("id_bmi");
     if (!weight || !height || !out) return;
     function update() {
-      var w = parseFloat(weight.value);
-      var h = parseFloat(height.value);
-      out.value = w > 0 && h > 0 ? (703 * w / (h * h)).toFixed(1) : "";
+      var h = height.valueAsNumber;
+      var value = 703 * weight.valueAsNumber / (h * h);
+      var valid = weight.validity.valid && height.validity.valid &&
+        value >= Number(out.dataset.bmiMin) && value <= Number(out.dataset.bmiMax);
+      out.value = valid ? value.toFixed(1) : "";
     }
     weight.addEventListener("input", update);
     height.addEventListener("input", update);
+    update();
   })();
 </script>
 {% endblock %}

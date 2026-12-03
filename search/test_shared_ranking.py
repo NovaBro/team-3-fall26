@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.test import RequestFactory, TestCase
+from django.test import Client, RequestFactory, TestCase
 
 from community.models import RecommendationFeedback
 from search import views
@@ -81,10 +81,10 @@ class ExplorePagesTests(TestCase):
         for n in range(40):
             inspection(str(8000 + n), f"SPOT {n:02d}")
 
-    def page(self, number=None):
+    def page(self, number=None, **request_options):
         url = "/" if number is None else f"/?page={number}"
         with patch("search.views._today", return_value=TODAY):
-            return self.client.get(url).context
+            return self.client.get(url, **request_options).context
 
     def test_every_page_has_16_cards_and_no_repeats(self):
         first = self.page()
@@ -97,10 +97,26 @@ class ExplorePagesTests(TestCase):
         self.assertFalse(picks & set(page1 + page2))
         self.assertFalse(set(page1) & set(page2))
 
-    def test_page_two_without_page_one_still_works(self):
+    @patch("search.views.ensure_photos", return_value={})
+    def test_page_two_is_stable_when_opened_before_page_one(self, ensure_photos):
         page2 = self.page(2)
-        self.assertEqual(len(page2["restaurants"]), 16)
-        self.assertEqual(page2["top_picks"], [])
+        direct_ids = [row["place_id"] for row in page2["restaurants"]]
+        self.assertEqual(len(direct_ids), 16)
+        self.assertEqual(len(page2["top_picks"]), 3)
+        ensure_photos.assert_called_once()
+
+        # Compare against a visitor who starts on the first page.
+        self.client = Client()
+        first = self.page()
+        first_ids = {row["place_id"] for row in first["restaurants"]}
+        pick_ids = {pick["place_id"] for pick in first["top_picks"]}
+        next_page = self.page(2, HTTP_X_EXPLORE_PAGE="1")
+        next_ids = [row["place_id"] for row in next_page["restaurants"]]
+        self.assertEqual(direct_ids, next_ids)
+        self.assertFalse((first_ids | pick_ids) & set(direct_ids))
+        self.assertEqual(next_page["top_picks"], [])
+        self.assertTrue(next_page["has_top_picks"])
+        self.assertEqual(ensure_photos.call_count, 2)
 
 
 class ClosedPlaceTests(TestCase):

@@ -9,7 +9,7 @@
   {% if score_breakdown %}<div class="hs-big hs-big--{% if healthiness_score >= 70 %}hi{% elif healthiness_score >= 40 %}mid{% else %}lo{% endif %}" style="--p:{{ healthiness_score|floatformat:0 }}"><span data-count="{{ healthiness_score|floatformat:0 }}">{{ healthiness_score|floatformat:0 }}</span></div>{% endif %}
   <div class="dh__text">
     <h1>{{ name }}</h1>
-<p class="muted">{% if cuisine %}{{ cuisine }} &middot; {% endif %}{{ street|title }}, {{ boro }}</p>
+    {% if cuisine or address %}<p class="muted">{% if cuisine %}{{ cuisine }}{% if address %} &middot; {% endif %}{% endif %}{{ address }}</p>{% endif %}
     {% if score_breakdown %}<div class="dh__score"><h2 id="healthiness-score-title" class="healthiness-score__title">Health score</h2>
       <p class="hs-sub">Out of 100 · Healthy index adjusted by reviews{% if score_breakdown.mode == "personal" or score_breakdown.health_focus %} and your goals{% endif %}</p>
       {% if reason_tags %}

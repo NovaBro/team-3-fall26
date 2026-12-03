@@ -3,16 +3,19 @@ import tempfile
 from datetime import datetime, timedelta
 from io import BytesIO
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django import forms
 from django.contrib.auth.models import Permission, User
 from django.core import mail
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from PIL import Image
 
 from accounts.forms import PROFILE_PICTURE_MAX_BYTES, UserProfileForm
@@ -226,6 +229,98 @@ class SignupTests(TestCase):
         self.assertFalse(User.objects.filter(username="ann").exists())
 
 
+class ResendVerificationTests(TestCase):
+    databases = ALL_DATABASES
+
+    def setUp(self):
+        self.url = reverse("accounts:resend_verification")
+        self.user = User.objects.create_user(
+            "foodie", "foodie@example.com", VALID_PASSWORD, is_active=False
+        )
+        UserProfile.objects.create(user=self.user, name="Sam Rivera")
+        self.addCleanup(cache.delete, f"signup-verification-resend:{self.user.pk}")
+
+    def test_resend_lets_existing_signup_verify_and_log_in(self):
+        response = self.client.post(self.url, {"email": "FOODIE@example.com"})
+        self.assertRedirects(response, reverse("accounts:login"))
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.user.email])
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
+        # The replacement uses the existing activation flow without signing in.
+        verify_url = next(
+            word for word in mail.outbox[0].body.split() if "/verify/" in word
+        )
+        self.assertRedirects(self.client.get(verify_url), reverse("accounts:login"))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_active)
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertRedirects(
+            self.client.post(
+                reverse("accounts:login"),
+                {"username": self.user.username, "password": VALID_PASSWORD},
+            ),
+            reverse("accounts:profile"),
+        )
+
+    def test_repeated_requests_send_at_most_one_mail(self):
+        self.client.post(self.url, {"email": self.user.email})
+        self.client.post(self.url, {"email": self.user.email.upper()})
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_ineligible_addresses_get_same_response_without_mail(self):
+        active = User.objects.create_user("active", "active@example.com")
+        inactive = User.objects.create_user(
+            "locked", "locked@example.com", VALID_PASSWORD, is_active=False
+        )
+        former_user = User.objects.create_user(
+            "former",
+            "former@example.com",
+            VALID_PASSWORD,
+            is_active=False,
+            last_login=timezone.now(),
+        )
+        UserProfile.objects.create(user=former_user, name="Former member")
+        for email in (
+            active.email,
+            inactive.email,
+            former_user.email,
+            "missing@example.com",
+        ):
+            with self.subTest(email=email):
+                response = self.client.post(self.url, {"email": email}, follow=True)
+                self.assertContains(response, "If an unverified account matches")
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_login_and_signup_link_to_resend_form(self):
+        for name in ("accounts:login", "accounts:signup"):
+            self.assertContains(self.client.get(reverse(name)), f'href="{self.url}"')
+
+    def test_signed_out_user_can_open_resend_form_and_correct_invalid_email(self):
+        response = self.client.get(self.url)
+        self.assertContains(response, "Enter the email address you used to sign up.")
+        response = self.client.post(self.url, {"email": "not-an-email"})
+        self.assertContains(response, "Enter a valid email address.")
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_signed_in_user_returns_to_profile(self):
+        self.client.force_login(User.objects.create_user("already-signed-in"))
+        self.assertRedirects(self.client.get(self.url), reverse("accounts:profile"))
+        self.assertEqual(len(mail.outbox), 0)
+
+    @patch("accounts.views._send_verification_email", side_effect=OSError("SMTP down"))
+    def test_mail_failure_preserves_pending_signup_and_generic_response(self, send):
+        with self.assertLogs("accounts.views", level="ERROR"):
+            response = self.client.post(
+                self.url, {"email": self.user.email}, follow=True
+            )
+        self.assertContains(response, "If an unverified account matches")
+        send.assert_called_once()
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
+
 class LoginTests(TestCase):
     databases = ALL_DATABASES
 
@@ -267,6 +362,26 @@ class ProfileTests(TestCase):
         self.assertRedirects(
             response,
             f"{reverse('accounts:login')}?next={reverse('accounts:profile')}",
+        )
+
+    def test_failed_profile_save_keeps_saved_name_in_account_card(self):
+        profile = UserProfile.objects.create(user=self.user, name="Saved Name")
+        url = reverse("accounts:profile")
+        data = {"action": "save_fixed", "name": "Draft Name", "phone_number": "zzz"}
+
+        failed = self.client.post(url, data)
+
+        self.assertContains(failed, "Enter a valid phone number.")
+        self.assertContains(
+            failed, '<p class="account-info__name">Saved Name</p>', html=True
+        )
+        self.assertEqual(failed.context["fixed_form"]["name"].value(), "Draft Name")
+        profile.refresh_from_db()
+        self.assertEqual(profile.name, "Saved Name")
+
+        saved = self.client.post(url, {**data, "phone_number": ""}, follow=True)
+        self.assertContains(
+            saved, '<p class="account-info__name">Draft Name</p>', html=True
         )
 
     def test_profile_page_renders_both_sections(self):
@@ -449,6 +564,31 @@ class ProfileTests(TestCase):
         profile = UserProfile.objects.get(user=self.user)
         self.assertEqual(profile.phone_number, "")
 
+    def test_phone_number_with_only_punctuation_does_not_replace_saved_number(self):
+        url = reverse("accounts:profile")
+        valid_number = "+1 (212) 555-0100"
+        data = {
+            "action": "save_fixed",
+            "name": "Sam Rivera",
+            "phone_number": valid_number,
+        }
+        self.assertRedirects(self.client.post(url, data), url)
+        profile = UserProfile.objects.get(user=self.user)
+        self.assertEqual(profile.phone_number, valid_number)
+
+        for invalid_number in ("-------", "+ (---) --", "1------", "(212) 55"):
+            with self.subTest(phone=invalid_number):
+                response = self.client.post(
+                    url, {**data, "phone_number": invalid_number}
+                )
+                self.assertContains(response, "Enter a valid phone number.")
+                profile.refresh_from_db()
+                self.assertEqual(profile.phone_number, valid_number)
+
+        self.assertRedirects(self.client.post(url, {**data, "phone_number": ""}), url)
+        profile.refresh_from_db()
+        self.assertEqual(profile.phone_number, "")
+
     def test_other_users_cannot_see_phone_number_on_public_profile(self):
         self.client.post(
             reverse("accounts:profile"),
@@ -596,6 +736,36 @@ class ProfileTests(TestCase):
             self.assertRedirects(response, reverse("accounts:profile"))
             profile = UserProfile.objects.get(user=self.user)
             self.assertTrue(profile.picture.name.startswith("profile_pictures/"))
+
+    def test_non_image_picture_shows_error_not_success(self):
+        # Testing Party #196: a text file (or one renamed to .png) must be
+        # rejected with a field error, not "Profile updated."
+        for name, content_type in (
+            ("tp1.txt", "text/plain"),
+            ("tp1fake.png", "image/png"),
+        ):
+            with self.subTest(name=name):
+                upload = SimpleUploadedFile(name, b"not an image", content_type)
+                with tempfile.TemporaryDirectory() as tmp, override_settings(
+                    MEDIA_ROOT=tmp
+                ):
+                    response = self.client.post(
+                        reverse("accounts:profile"),
+                        {"action": "save_fixed", "picture": upload},
+                        follow=True,
+                    )
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(response, "Profile updated.")
+                self.assertContains(response, "Please fix the errors below.")
+                self.assertContains(response, "Upload a valid image.")
+                profile = UserProfile.objects.get(user=self.user)
+                self.assertFalse(profile.picture)
+
+    def test_profile_page_has_client_side_picture_error_slot(self):
+        # #196: picking a non-image shows an inline error instead of auto-saving.
+        response = self.client.get(reverse("accounts:profile"))
+        self.assertContains(response, 'id="id_picture_error"')
+        self.assertContains(response, "createImageBitmap")
 
     def test_log_mood_creates_todays_entry(self):
         response = self.client.post(

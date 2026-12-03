@@ -111,6 +111,21 @@ class RerankEndpointTests(TestCase):
         _store_top_picks_pool(self.user.pk, boro, seed, self.pool)
         return seed
 
+    def test_rerank_updates_health_badge_to_match_home_reload(self):
+        make_restaurant("2", "Green Bowl", cuisine="Salads")
+        home_url = reverse("search:home")
+        save_today(self.user, "mood", 1)
+        save_today(self.user, "energy", 1)
+        initial = self.client.get(home_url).context["top_picks"][0]["health"]
+
+        save_today(self.user, "mood", 5)
+        save_today(self.user, "energy", 5)
+        reranked = self.client.get(reverse("search:rerank_top_picks")).json()["html"]
+        reloaded = self.client.get(home_url).context["top_picks"][0]["health"]
+
+        self.assertNotEqual(initial, reloaded)
+        self.assertIn(f'--p:{reloaded}"><span>{reloaded}</span>', reranked)
+
     def test_rerank_requires_login(self):
         self.client.logout()
         response = self.client.get(reverse("search:rerank_top_picks"))
@@ -142,6 +157,31 @@ class RerankEndpointTests(TestCase):
         self.assertNotEqual(low, high)
         self.assertLess(high.index("Green Bowl"), high.index("Burger Spot"))
         find_place.assert_not_called()
+
+    def test_rerank_uses_saved_like_state_instead_of_cached_feedback(self):
+        make_restaurant("2", "Green Bowl", cuisine="Salads")
+        feedback_url = reverse("search:pick_feedback", args=["2"])
+        checkin_url = reverse("accounts:quick_checkin")
+        rerank_url = reverse("search:rerank_top_picks")
+        for cached_value, liked, kind in ((0, True, "mood"), (1, False, "energy")):
+            with self.subTest(liked=liked):
+                self.pool[1]["feedback"] = cached_value
+                self._seed_pool()
+                feedback = self.client.post(
+                    feedback_url, {"value": "like"}, HTTP_ACCEPT="application/json"
+                )
+                self.assertEqual(feedback.json()["liked"], liked)
+                checkin = self.client.post(
+                    checkin_url,
+                    {"kind": kind, "value": 5},
+                    HTTP_ACCEPT="application/json",
+                )
+                self.assertEqual(checkin.status_code, 200)
+                html = self.client.get(rerank_url).json()["html"]
+                card = html.split('id="pick-2"', 1)[1].split("</article>", 1)[0]
+                pressed = str(liked).lower()
+                self.assertIn(f'aria-pressed="{pressed}"', card)
+                self.assertEqual("is-active" in card, liked)
 
     @patch("search.views.enrich_place_id")
     @patch("search.views._top_picks")

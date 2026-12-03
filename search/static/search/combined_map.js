@@ -31,6 +31,8 @@
     },
     openKey: "",
     openPoint: null,
+    reviewFilter: "all",
+    reviewsExpanded: false,
     docked: true, // details open in the side panel, not a popup
     popup: null,
     panelHome: null,
@@ -112,9 +114,9 @@
     return `/community/${kind}/${key}/${suffix}`;
   }
 
-  function renderPanel(point, payload) {
+  function renderPanel(point, payload, createdCommentId) {
     const panel = panelElement();
-    if (!panel) return;
+    if (!panel || state.openKey !== point.key) return;
     const token = csrfToken();
     clearNode(panel);
     // 59: place panel: header, health, menu and links come from our server.
@@ -126,11 +128,14 @@
       key: point.key || "", name: payload.name || point.name || "", address: payload.address || point.address || "",
       category: point.category || "", lat: point.lat ?? "", lng: point.lng ?? "",
     });
-    fetch("/search/panel/?" + q.toString(), { headers: { "X-Requested-With": "fetch" } })
+    const header = fetch("/search/panel/?" + q.toString(), { headers: { "X-Requested-With": "fetch" } })
       .then((r) => (r.ok ? r.text() : ""))
       .then((html) => {
-        if (!html || state.openKey !== (point.key || "")) return;
+        if (!html || !head.isConnected || state.openKey !== point.key) return;
         head.innerHTML = html;
+        head.querySelectorAll(".pp-tabs a").forEach((a) => {
+          a.classList.toggle("is-on", a.dataset.tab === panel.dataset.tab);
+        });
         head.querySelector(".pp-write")?.addEventListener("click", (e) => {
           e.preventDefault();
           const box = panel.querySelector(".community-review-composer, .pp-login");
@@ -226,10 +231,10 @@
 
     const pills = document.createElement("div");
     pills.className = "rv-pills";
-    [["all", "All"], ["google", "Google"], ["app", "Healthy Eats"], ["photo", "With photos"]].forEach(([k, label], n) => {
+    [["all", "All"], ["google", "Google"], ["app", "Healthy Eats"], ["photo", "With photos"]].forEach(([k, label]) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "rv-pill" + (n === 0 ? " is-on" : "");
+      b.className = "rv-pill" + (k === state.reviewFilter ? " is-on" : "");
       b.textContent = label;
       b.dataset.f = k;
       pills.appendChild(b);
@@ -277,7 +282,7 @@
     if ((payload.photos || []).length) {
       const strip = document.createElement("div");
       strip.className = "rv-photos";
-      payload.photos.forEach((photo) => strip.appendChild(renderPhoto(photo)));
+      payload.photos.forEach((photo) => strip.appendChild(renderPhoto(point, photo)));
       list.before(strip);
     }
 
@@ -287,12 +292,12 @@
     moreBtn.className = "rv-showmore";
     moreBtn.textContent = "Show more reviews";
     panel.appendChild(moreBtn);
-    let filter = "all", expanded = false;
     const apply = () => {
+      const filter = state.reviewFilter;
       let shown = 0, hiddenByPage = 0;
       list.querySelectorAll(".rv-card").forEach((card) => {
         const ok = filter === "all" || (filter === "photo" ? card.dataset.photo === "1" : card.dataset.src === filter);
-        const fits = ok && (expanded || shown < PAGE);
+        const fits = ok && (state.reviewsExpanded || shown < PAGE);
         card.hidden = !fits;
         if (ok) { if (fits) shown++; else hiddenByPage++; }
       });
@@ -302,11 +307,19 @@
       const b = e.target.closest(".rv-pill");
       if (!b) return;
       pills.querySelectorAll(".rv-pill").forEach((x) => x.classList.toggle("is-on", x === b));
-      filter = b.dataset.f;
+      state.reviewFilter = b.dataset.f;
       apply();
     });
-    moreBtn.addEventListener("click", () => { expanded = true; apply(); });
+    moreBtn.addEventListener("click", () => { state.reviewsExpanded = true; apply(); });
     apply();
+
+    if (createdCommentId) {
+      header.then(() => {
+        if (!head.isConnected || panel.dataset.tab !== "reviews") return;
+        const reply = list.querySelector(`[data-comment-id="${CSS.escape(String(createdCommentId))}"]`);
+        if (reply && !reply.closest("[hidden]")) reply.scrollIntoView({ block: "nearest" });
+      });
+    }
 
     const hidden = document.createElement("input");
     hidden.type = "hidden";
@@ -324,11 +337,14 @@
 
   async function loadCommunityPanel(point) {
     const panel = panelElement();
+    state.reviewFilter = "all";
+    state.reviewsExpanded = false;
     if (!point.key) {
       showCommunityMessage("This point has no saved identity, so reviews cannot be loaded.");
       return;
     }
     if (panel) {
+      panel.dataset.tab = "overview";
       clearNode(panel);
       addText(panel, "h2", "", point.name || "Reviews");
       addText(panel, "p", "muted", "Loading reviews…");
@@ -355,7 +371,7 @@
     }
   }
 
-  function renderPhoto(photo) {
+  function renderPhoto(point, photo) {
     const figure = document.createElement("figure");
     figure.className = "community-photo";
     const image = document.createElement("img");
@@ -363,6 +379,18 @@
     image.alt = photo.author ? `Photo from ${photo.author}` : "Visitor photo";
     figure.appendChild(image);
     if (photo.author) addText(figure, "figcaption", "muted", photo.author);
+    // #192: the uploader or the comment's author can remove a photo.
+    if (photo.can_delete && photo.id) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "community-reply-toggle";
+      remove.textContent = "Remove photo";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm("Remove this photo?")) return;
+        await postCommunity(point, `photo/${photo.id}/delete`, new FormData());
+      });
+      figure.appendChild(remove);
+    }
     return figure;
   }
 
@@ -419,6 +447,7 @@
 
   function renderComment(point, payload, comment, options = {}) {
     const block = document.createElement("div");
+    if (comment.id) block.dataset.commentId = comment.id;
     if (options.isReply || options.underReview) {
       block.className = "community-entry community-entry--reply";
     } else {
@@ -427,7 +456,7 @@
     addText(block, "strong", "", comment.author || "User");
     addText(block, "p", "", comment.text || "");
     (comment.photos || []).forEach((photo) => {
-      block.appendChild(renderPhoto(photo));
+      block.appendChild(renderPhoto(point, photo));
     });
 
     (comment.replies || []).forEach((reply) => {
@@ -444,13 +473,12 @@
         parentId: comment.id,
         includePhoto: true,
       });
-      const photoForm = createPhotoForm(point, comment.id);
-      actions.append(
-        createToggle("Reply", replyForm),
-        createToggle("Add photo", photoForm),
-        replyForm,
-        photoForm,
-      );
+      actions.append(createToggle("Reply", replyForm));
+      // #192: only the comment's author may attach photos to it.
+      const photoForm = comment.is_mine ? createPhotoForm(point, comment.id) : null;
+      if (photoForm) actions.append(createToggle("Add photo", photoForm));
+      actions.append(replyForm);
+      if (photoForm) actions.append(photoForm);
       block.appendChild(actions);
     }
     return block;
@@ -552,18 +580,19 @@
         deferRender: true,
       });
       if (!payload) return;
+      const createdCommentId = payload.created_comment_id;
       const photo = file?.files?.[0];
-      if (photo && payload.created_comment_id) {
+      if (photo && createdCommentId) {
         const photoData = new FormData();
         photoData.set("photo", photo);
-        photoData.set("comment_id", String(payload.created_comment_id));
+        photoData.set("comment_id", String(createdCommentId));
         const next = await postCommunity(point, "photo", photoData, {
           deferRender: true,
         });
         if (!next) return;
         payload = next;
       }
-      renderPanel(point, payload);
+      renderPanel(point, payload, createdCommentId);
     });
     return form;
   }
@@ -1137,10 +1166,14 @@
       mapOptions.zoom = 10;
     }
 
-    // 58: keep view: reopen where the map was before the filter reload.
+    // Preserve the camera on reload or pagination within the same search.
+    const filters = new URLSearchParams(location.search);
+    filters.delete("page");
+    filters.sort();
+    const filterQuery = filters.toString();
     try {
       const saved = JSON.parse(sessionStorage.getItem("sp-map-view") || "null");
-      if (saved && Array.isArray(saved.center)) {
+      if (saved?.filterQuery === filterQuery && Array.isArray(saved.center)) {
         delete mapOptions.bounds;
         delete mapOptions.fitBoundsOptions;
         mapOptions.center = saved.center;
@@ -1171,7 +1204,11 @@
     state.map.on("moveend", () => {
       try {
         const ctr = state.map.getCenter();
-        sessionStorage.setItem("sp-map-view", JSON.stringify({ center: [ctr.lng, ctr.lat], zoom: state.map.getZoom() }));
+        sessionStorage.setItem("sp-map-view", JSON.stringify({
+          filterQuery,
+          center: [ctr.lng, ctr.lat],
+          zoom: state.map.getZoom(),
+        }));
       } catch (e) { /* ignore */ }
     });
     state.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");

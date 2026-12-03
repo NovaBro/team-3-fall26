@@ -1,8 +1,11 @@
+import logging
+
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.mail import send_mail
 from django.core.paginator import Paginator
@@ -20,9 +23,14 @@ from django.views.decorators.http import require_POST
 
 from accounts.checkin import FIELDS as CHECKIN_FIELDS
 from accounts.checkin import picker_context, save_today
-from accounts.forms import MoodLogForm, SignupForm, UserProfileForm
+from accounts.forms import (
+    MoodLogForm,
+    ResendVerificationForm,
+    SignupForm,
+    UserProfileForm,
+)
 from accounts.models import MoodLog, UserProfile
-from accounts.mood import today_ny, upsert_today_mood
+from accounts.mood import NYC_TZ, today_ny, upsert_today_mood
 from accounts.tokens import email_verification_token
 from community.models import (
     RecommendationFeedback,
@@ -31,8 +39,12 @@ from community.models import (
     UserRating,
 )
 
+logger = logging.getLogger(__name__)
+
+SIGNUP_RESEND_COOLDOWN = 60
 MOOD_HISTORY_LIMIT = 10
 ADMIN_PAGE_SIZE = 25
+LIKED_PLACES_SHOWN = 50
 # Shown under "Food preferences" on the profile page (they shape Top picks).
 FOOD_FIELDS = ("favorite_foods", "disliked_foods", "health_goals", "allergies")
 WIDE_FIELDS = {
@@ -102,6 +114,45 @@ def signup(request):
     else:
         form = SignupForm()
     return render(request, "registration/signup.html", {"form": form})
+
+
+def _pending_signup_for_email(email):
+    try:
+        user = User.objects.select_related("profile").get(email__iexact=email)
+    except (User.DoesNotExist, User.MultipleObjectsReturned):
+        return None
+    # Existing signups have a named profile and cannot log in until activated.
+    if (
+        user.is_active
+        or user.last_login is not None
+        or user.is_staff
+        or user.is_superuser
+        or not user.has_usable_password()
+        or not getattr(getattr(user, "profile", None), "name", "")
+    ):
+        return None
+    return user
+
+
+def resend_verification(request):
+    if request.user.is_authenticated:
+        return redirect("accounts:profile")
+    form = ResendVerificationForm(request.POST if request.method == "POST" else None)
+    if form.is_valid():
+        user = _pending_signup_for_email(form.cleaned_data["email"])
+        if user is not None and cache.add(
+            f"signup-verification-resend:{user.pk}", True, SIGNUP_RESEND_COOLDOWN
+        ):
+            try:
+                _send_verification_email(request, user)
+            except OSError:
+                logger.exception("Could not resend signup verification for %s", user.pk)
+        messages.info(
+            request,
+            "If an unverified account matches, we'll send a new confirmation link.",
+        )
+        return redirect("accounts:login")
+    return render(request, "registration/resend_verification.html", {"form": form})
 
 
 def verify_email(request, uidb64, token):
@@ -269,11 +320,17 @@ def profile(request):
                 else:
                     messages.success(request, "Profile updated.")
                 return redirect("accounts:profile")
+            # ModelForm validation copies valid fields onto the instance even
+            # when the submission fails. The account card shows saved values.
+            instance.refresh_from_db()
             messages.error(request, "Please fix the errors below.")
     else:
         fixed_form = UserProfileForm(instance=instance)
         mood_form = MoodLogForm(instance=today_mood)
 
+    feedback = RecommendationFeedback.objects.filter(user_id=request.user.pk).order_by(
+        "-updated_at"
+    )
     return render(
         request,
         "accounts/profile.html",
@@ -282,43 +339,31 @@ def profile(request):
             "mood_form": mood_form,
             "edit_log_id": edit_log_id,
             "mood_history": mood_history,
+            "checkin_timezone": NYC_TZ,
             "today_mood": today_mood,
             "wide_fields": WIDE_FIELDS,
             "food_fields": FOOD_FIELDS,
             "profile": instance,
+            "liked_places": feedback.filter(value=RecommendationFeedback.LIKE)[
+                :LIKED_PLACES_SHOWN
+            ],
+            "hidden_places": feedback.filter(
+                value=RecommendationFeedback.NOT_INTERESTED
+            )[:LIKED_PLACES_SHOWN],
         },
     )
-
-
-LIKED_PLACES_SHOWN = 50
 
 
 def view_profile(request, username):
     user = get_object_or_404(User, username=username)
     profile, _created = UserProfile.objects.get_or_create(user=user)
-    # Places the user liked (Like button or heart), newest first. Only the
-    # user sees their own list; it is not shown to other people.
-    is_own = request.user.is_authenticated and request.user.pk == user.pk
-    liked_places = hidden_places = []
-    if is_own:
-        mine = RecommendationFeedback.objects.filter(user_id=user.pk).order_by(
-            "-updated_at"
-        )
-        liked_places = mine.filter(value=RecommendationFeedback.LIKE)[
-            :LIKED_PLACES_SHOWN
-        ]
-        hidden_places = mine.filter(value=RecommendationFeedback.NOT_INTERESTED)[
-            :LIKED_PLACES_SHOWN
-        ]
     return render(
         request,
         "accounts/view_profile.html",
         {
             "profile_user": user,
             "profile": profile,
-            "is_own_profile": is_own,
-            "liked_places": liked_places,
-            "hidden_places": hidden_places,
+            "is_own_profile": request.user.pk == user.pk,
         },
     )
 
@@ -339,7 +384,7 @@ def delete_liked_places(request):
         )
     else:
         messages.info(request, "No places were selected.")
-    return redirect("accounts:view_profile", username=request.user.username)
+    return redirect(reverse("accounts:profile") + "#liked-places")
 
 
 @login_required
@@ -360,7 +405,7 @@ def restore_hidden_places(request):
         )
     else:
         messages.info(request, "No places were selected.")
-    return redirect("accounts:view_profile", username=request.user.username)
+    return redirect(reverse("accounts:profile") + "#not-interested")
 
 
 @login_required
