@@ -856,7 +856,7 @@ html[data-theme="dark"] .sp-fold:hover { background: #33373e !important; }
   background: none !important; outline: 0 !important;
 }
 .checkin-history li { border-bottom: 1px solid var(--border, #e5e2dc) !important; padding: 10px 2px !important; }
-.checkin-edit-btn { margin-left: auto; background: none; border: 0; padding: 4px 6px; cursor: pointer;
+.checkin-edit-btn { background: none; border: 0; padding: 4px 6px; cursor: pointer;
   color: var(--muted, #777); font: inherit; font-size: .85rem; text-decoration: underline; }
 .checkin-edit-btn:hover { color: inherit; }
 .checkin-edit { margin: 8px 0 14px; }
@@ -1211,13 +1211,8 @@ html[data-theme="dark"] .sp-suggest__name { color: #e6e7ea; }
 .checkin-edit .checkin-option > span { overflow: hidden; text-overflow: ellipsis; }
 .checkin-edit .errorlist, .checkin-edit .field-errors { grid-column: 1 / -1; }
 .checkin-edit .checkin-edit__actions { grid-column: 1 / -1; justify-self: end; margin: 0 !important; padding-right: 10px; }
-@media (max-width: 640px) {
-  .checkin-edit:not([hidden]) { grid-template-columns: 1fr !important; }
-  .checkin-edit .checkin-field__label, .checkin-edit .checkin-scale { grid-column: 1; }
-}
-
 /* step224: Delete link for past check-ins (looks like Edit) */
-.checkin-del { margin: 0 0 0 auto; }
+.checkin-del { margin: 0; }
 html body button.checkin-del-btn, html body button.checkin-del-btn:hover,
 html[data-theme="dark"] body button.checkin-del-btn, html[data-theme="dark"] body button.checkin-del-btn:hover {
   background: transparent !important; background-image: none !important; border: 0 !important; box-shadow: none !important;
@@ -1231,9 +1226,22 @@ html[data-theme="dark"] body button.checkin-del-btn:hover { color: #e3a19f !impo
 .checkin-edit:not([hidden]) { grid-template-columns: 120px minmax(0, 1fr) auto !important; }
 .checkin-edit .checkin-edit__actions { grid-column: 3 !important; grid-row: 2 !important;
   align-self: center; justify-self: end; padding-right: 12px; }
-@media (max-width: 640px) {
-  .checkin-edit .checkin-edit__actions { grid-column: 1 !important; grid-row: auto !important; }
+.checkin-history__actions {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-inline-start: auto;
 }
 
-/* step229: Edit + Delete side by side on today's entry */
-.checkin-history .checkin-edit-btn + .checkin-del { margin-left: 2px !important; }
+@media (max-width: 640px) {
+  #profile-form .field-grid { grid-template-columns: minmax(0, 1fr); }
+  #id_allergies { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #id_allergies input[type="checkbox"] { flex-shrink: 0; margin-right: 0; }
+  .checkin-history li { flex-wrap: wrap; gap: 4px 12px; }
+  .checkin-history__when { flex-basis: 100%; min-width: 0; }
+  .checkin-history__item { padding-inline: 0; }
+  .checkin-history__actions { gap: 4px; }
+  .checkin-edit:not([hidden]) { grid-template-columns: minmax(0, 1fr) !important; }
+  .checkin-edit .checkin-field__label, .checkin-edit .checkin-scale { grid-column: 1; }
+  .checkin-edit .checkin-edit__actions { grid-column: 1 !important; grid-row: auto !important; }
+}
