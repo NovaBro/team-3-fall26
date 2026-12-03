@@ -282,6 +282,30 @@ class SaveRestaurantTests(TestCase):
         fields = restaurant_fields({"formattedAddress": "1 Rd, Hoboken, NJ 07030"})
         self.assertEqual(fields["boro"], "")
 
+    def test_zip_beats_generic_new_york_locality(self):
+        fields = restaurant_fields(
+            {
+                "formattedAddress": "227 West St, Brooklyn, NY 11222, USA",
+                "addressComponents": [{"longText": "New York", "types": ["locality"]}],
+            }
+        )
+        self.assertEqual((fields["zipcode"], fields["boro"]), ("11222", "Brooklyn"))
+
+    def test_refresh_clears_a_stale_borough_for_an_out_of_state_address(self):
+        make_restaurant("ChIJtest", "El Carbonero", boro="Bronx", zipcode="10451")
+        restaurant = save_restaurant(
+            {
+                "id": "ChIJtest",
+                "formattedAddress": "500 E Jersey St, Elizabeth, NJ 07206, USA",
+                "addressComponents": [
+                    {"longText": "Bronx", "types": ["sublocality_level_1"]}
+                ],
+            }
+        )
+        restaurant.refresh_from_db()
+        self.assertEqual((restaurant.zipcode, restaurant.boro), ("07206", ""))
+        self.assertFalse(restaurant.active)
+
 
 def _place(place_id, boro="Queens", zipcode="11101", **extra):
     return {
