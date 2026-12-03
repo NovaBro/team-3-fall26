@@ -24,7 +24,7 @@
       {% endfor %}
     </div>
     <div class="account-info">
-      {% with display_name=fixed_form.instance.name|default:request.user.get_full_name %}
+      {% with display_name=profile.name|default:request.user.get_full_name %}
         <p class="account-info__name">
           {% if display_name %}{{ display_name }}{% else %}{{ request.user.username }} <span class="account-info__note">· name not set</span>{% endif %}
         </p>

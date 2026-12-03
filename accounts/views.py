@@ -269,6 +269,9 @@ def profile(request):
                 else:
                     messages.success(request, "Profile updated.")
                 return redirect("accounts:profile")
+            # ModelForm validation copies valid fields onto the instance even
+            # when the submission fails. The account card shows saved values.
+            instance.refresh_from_db()
             messages.error(request, "Please fix the errors below.")
     else:
         fixed_form = UserProfileForm(instance=instance)
