@@ -111,6 +111,21 @@ class RerankEndpointTests(TestCase):
         _store_top_picks_pool(self.user.pk, boro, seed, self.pool)
         return seed
 
+    def test_rerank_updates_health_badge_to_match_home_reload(self):
+        make_restaurant("2", "Green Bowl", cuisine="Salads")
+        home_url = reverse("search:home")
+        save_today(self.user, "mood", 1)
+        save_today(self.user, "energy", 1)
+        initial = self.client.get(home_url).context["top_picks"][0]["health"]
+
+        save_today(self.user, "mood", 5)
+        save_today(self.user, "energy", 5)
+        reranked = self.client.get(reverse("search:rerank_top_picks")).json()["html"]
+        reloaded = self.client.get(home_url).context["top_picks"][0]["health"]
+
+        self.assertNotEqual(initial, reloaded)
+        self.assertIn(f'--p:{reloaded}"><span>{reloaded}</span>', reranked)
+
     def test_rerank_requires_login(self):
         self.client.logout()
         response = self.client.get(reverse("search:rerank_top_picks"))
