@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from django.db import migrations
 
 # Google place IDs from issue #207. Keep the scope fixed so this migration
@@ -9,17 +11,21 @@ REPORTED_PLACE_IDS = (
     "ChIJL2DQuUxhwokRMMr5aYckqKU",  # El Rey Del Taco
 )
 
+# PR #263 merged at this instant. Keep scores calculated after the fix merged.
+MATCHING_FIX_MERGED_AT = datetime(2026, 12, 3, 3, 14, 26, tzinfo=timezone.utc)
 
-def invalidate_reported_caches(apps, schema_editor):
+
+def invalidate_reported_scores(apps, schema_editor):
     database = schema_editor.connection.alias
-    for model_name in ("HealthScore", "ReasonBlurb"):
-        model = apps.get_model("community", model_name)
-        model.objects.using(database).filter(place_id__in=REPORTED_PLACE_IDS).delete()
+    health_scores = apps.get_model("community", "HealthScore")
+    health_scores.objects.using(database).filter(
+        place_id__in=REPORTED_PLACE_IDS, computed_at__lt=MATCHING_FIX_MERGED_AT
+    ).delete()
 
 
 class Migration(migrations.Migration):
-    dependencies = [("community", "0013_restaurant_photo_checked_at")]
+    dependencies = [("community", "0014_repair_restaurant_boroughs")]
 
     operations = [
-        migrations.RunPython(invalidate_reported_caches, migrations.RunPython.noop)
+        migrations.RunPython(invalidate_reported_scores, migrations.RunPython.noop)
     ]
