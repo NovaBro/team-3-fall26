@@ -53,7 +53,7 @@
       <form class="pp-cal__form" action="{% url 'search:market_calendar' %}" method="get" target="_blank" rel="noopener">
         <input type="hidden" name="key" value="{{ market_key }}">
         <label class="pp-cal__field">Market day
-          <select name="date">{% for s in market_sessions %}<option value="{{ s.day|date:'Y-m-d' }}" data-opens="{{ s.opens|time:'H:i' }}" data-closes="{{ s.closes|time:'H:i' }}"{% if s.rrule %} data-repeats{% endif %}>{{ s.day|date:"D, M j" }}, {{ s.opens|time:"g:i A" }} – {{ s.closes|time:"g:i A" }}</option>{% endfor %}</select>
+          <select name="date">{% for s in market_sessions %}<option value="{{ s.day|date:'Y-m-d' }}" data-opens="{{ s.opens|time:'H:i' }}" data-closes="{{ s.closes|time:'H:i' }}"{% if s.rrule %} data-repeats{% endif %}>{{ s.day|date:"D, M j" }}, {{ s.opens|time:"g:i A" }} – {{ s.closes|time:"g:i A" }}{% if market_seasonal and not s.rrule %} (Unconfirmed){% endif %}</option>{% endfor %}</select>
         </label>
         {% with first=market_sessions.0 %}
         <div class="pp-cal__times">
