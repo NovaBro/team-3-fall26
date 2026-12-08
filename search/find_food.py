@@ -69,7 +69,7 @@ TYPE_LABELS = {
     GOOGLE: "Restaurant",
 }
 MARKET_DAY_PATTERN = re.compile(
-    r"\b(Mondays?|Mon|Tuesdays?|Tues?|Wednesdays?|Weds?|"
+    r"\b(Mondays?|Mon|Tuesdays?|Tusdays?|Tues?|Wednesdays?|Weds?|"
     r"Thursdays?|Thurs?|Fridays?|Fris?|Saturdays?|Sats?|Sundays?|Suns?)\b",
     re.IGNORECASE,
 )
@@ -86,7 +86,8 @@ def in_nyc(lat, lng):
 
 
 def _day_index(word):
-    prefix = word.casefold()[:3]
+    # The NYC dataset misspells one "Tuesday" as "Tusday".
+    prefix = word.casefold().replace("tus", "tues")[:3]
     return next(
         (n for n, day in enumerate(MARKET_DAYS) if day.casefold().startswith(prefix)),
         None,
@@ -94,6 +95,10 @@ def _day_index(word):
 
 
 _TIME = re.compile(r"(noon|midnight|(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m\b\.?)", re.I)
+# "2 - 5 p.m.": the first time shares the second one's a.m./p.m.
+_SHARED_MERIDIEM = re.compile(
+    r"(\d{1,2}(?::\d{2})?)(\s*[-–]\s*\d{1,2}(?::\d{2})?\s*([ap])\.?\s*m\b)", re.I
+)
 MARKET_TIME_WINDOWS = {
     "morning": (6 * 60, 12 * 60),
     "afternoon": (12 * 60, 17 * 60),
@@ -104,7 +109,8 @@ MARKET_TIME_WINDOWS = {
 def market_hours(text):
     """(open, close) in minutes after midnight from "8 a.m. - 3 p.m.", or None."""
     found = []
-    for m in _TIME.finditer(text or ""):
+    text = _SHARED_MERIDIEM.sub(r"\1 \3.m.\2", text or "")
+    for m in _TIME.finditer(text):
         word = (m.group(1) or "").lower()
         if word == "noon":
             found.append(12 * 60)
@@ -131,8 +137,8 @@ def market_open_in(hours_text, window, now_minutes=None):
     return span[0] < hi and span[1] > lo
 
 
-def market_operates_on_day(days_of_operation, selected_day):
-    """True if text like "Mon-Wed, Sat" includes ``selected_day``."""
+def market_weekdays(days_of_operation):
+    """Weekday numbers (Monday is 0) in text like "Mon-Wed, Sat"."""
     text = days_of_operation or ""
     matches = list(MARKET_DAY_PATTERN.finditer(text))
     found = set()
@@ -149,7 +155,14 @@ def market_operates_on_day(days_of_operation, selected_day):
                 while current != end:
                     current = (current + 1) % len(MARKET_DAYS)
                     found.add(current)
-    return selected_day in MARKET_DAYS and MARKET_DAYS.index(selected_day) in found
+    return found
+
+
+def market_operates_on_day(days_of_operation, selected_day):
+    """True if text like "Mon-Wed, Sat" includes ``selected_day``."""
+    return selected_day in MARKET_DAYS and (
+        MARKET_DAYS.index(selected_day) in market_weekdays(days_of_operation)
+    )
 
 
 def _item(kind, key, name, **fields):
