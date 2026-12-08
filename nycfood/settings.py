@@ -128,6 +128,8 @@ AUTH_PASSWORD_VALIDATORS = []
 # Default ModelBackend: inactive (unverified) users get the same generic
 # invalid-login error as a wrong password, so login is not a password oracle
 # for unverified accounts (Testing Party #210).
+# Ours only adds logging in with an email address; the rest is unchanged.
+AUTHENTICATION_BACKENDS = ["accounts.backends.EmailOrUsernameBackend"]
 
 
 # Internationalization

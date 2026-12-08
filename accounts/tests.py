@@ -148,7 +148,7 @@ class SignupTests(TestCase):
         )
         self.assertEqual(wrong.status_code, 200)
         self.assertEqual(right.status_code, 200)
-        generic = "Please enter a correct username and password."
+        generic = "Please enter a correct username or email and password."
         self.assertContains(wrong, generic)
         self.assertContains(right, generic)
         self.assertNotContains(right, "confirm your email")
@@ -321,6 +321,72 @@ class ResendVerificationTests(TestCase):
         self.assertFalse(self.user.is_active)
 
 
+class PasswordResetTests(TestCase):
+    databases = ALL_DATABASES
+
+    def setUp(self):
+        self.url = reverse("accounts:password_reset")
+        self.user = User.objects.create_user(
+            "foodie", "foodie@example.com", "old-password-123"
+        )
+
+    def _reset_link(self):
+        return next(
+            word for word in mail.outbox[0].body.split() if "/password-reset/" in word
+        )
+
+    def test_reset_email_lets_user_pick_new_password_and_log_in(self):
+        response = self.client.post(self.url, {"email": "FOODIE@example.com"})
+        self.assertRedirects(response, reverse("accounts:login"))
+        self.assertEqual(mail.outbox[0].to, [self.user.email])
+
+        # The link redirects once to a token-free URL, then shows the form.
+        form_page = self.client.get(self._reset_link(), follow=True)
+        self.assertContains(form_page, "Choose a new password")
+        done = self.client.post(
+            form_page.redirect_chain[-1][0],
+            {"new_password1": VALID_PASSWORD, "new_password2": VALID_PASSWORD},
+            follow=True,
+        )
+        self.assertContains(done, "Password changed. Please log in.")
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(VALID_PASSWORD))
+
+    def test_unknown_and_unconfirmed_emails_get_same_message_without_mail(self):
+        User.objects.create_user(
+            "pending", "pending@example.com", VALID_PASSWORD, is_active=False
+        )
+        for email in ("pending@example.com", "missing@example.com"):
+            with self.subTest(email=email):
+                response = self.client.post(self.url, {"email": email}, follow=True)
+                self.assertContains(response, "If an account uses that email")
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_used_link_stops_working(self):
+        self.client.post(self.url, {"email": self.user.email})
+        link = self._reset_link()
+        self.user.set_password("changed-elsewhere-1")
+        self.user.save()
+        response = self.client.get(link, follow=True)
+        self.assertContains(response, "This link doesn't work anymore")
+
+    def test_email_tells_user_their_username(self):
+        self.client.post(self.url, {"email": self.user.email})
+        self.assertIn("Your username is foodie.", mail.outbox[0].body)
+
+    def test_login_from_reset_page_does_not_return_to_it(self):
+        self.client.get(
+            reverse("accounts:login"),
+            HTTP_REFERER="http://testserver/password-reset/MQ/set-password/",
+        )
+        self.assertNotIn("login_back", self.client.session)
+
+    def test_login_page_links_to_reset(self):
+        response = self.client.get(reverse("accounts:login"))
+        self.assertContains(response, f'href="{self.url}"')
+
+
 class LoginTests(TestCase):
     databases = ALL_DATABASES
 
@@ -345,7 +411,41 @@ class LoginTests(TestCase):
             {"username": "foodie", "password": "wrong-password"},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Please enter a correct username and password.")
+        self.assertContains(
+            response, "Please enter a correct username or email and password."
+        )
+
+    def test_can_log_in_with_email_in_any_case(self):
+        self.user.email = "foodie@example.com"
+        self.user.save()
+        response = self.client.post(
+            reverse("accounts:login"),
+            {"username": "Foodie@Example.com", "password": VALID_PASSWORD},
+        )
+        self.assertRedirects(response, reverse("accounts:profile"))
+
+    def test_unconfirmed_account_gets_same_error_by_email(self):
+        User.objects.create_user(
+            "pending", "pending@example.com", VALID_PASSWORD, is_active=False
+        )
+        response = self.client.post(
+            reverse("accounts:login"),
+            {"username": "pending@example.com", "password": VALID_PASSWORD},
+        )
+        self.assertContains(
+            response, "Please enter a correct username or email and password."
+        )
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_shared_email_does_not_log_into_either_account(self):
+        for name in ("one", "two"):
+            User.objects.create_user(name, "shared@example.com", VALID_PASSWORD)
+        response = self.client.post(
+            reverse("accounts:login"),
+            {"username": "shared@example.com", "password": VALID_PASSWORD},
+        )
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertEqual(response.status_code, 200)
 
 
 class ProfileTests(TestCase):

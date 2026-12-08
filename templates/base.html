@@ -241,7 +241,7 @@
 <script>
   // step203: Log in / Sign up links remember this page.
   (function () {
-    if (/^\/(login|signup)/.test(location.pathname)) return;
+    if (/^\/(login|signup|password-reset)/.test(location.pathname)) return;
     function fix(a) {
       var href = a.getAttribute("href") || "";
       if (!/\/(login|signup)\/?(\?|$)/.test(href) || /[?&]next=/.test(href)) return;

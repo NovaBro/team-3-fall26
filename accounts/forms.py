@@ -110,6 +110,15 @@ class LoginForm(AuthenticationForm):
     email" error would reveal that the password was correct (#210).
     """
 
+    error_messages = {
+        **AuthenticationForm.error_messages,
+        "invalid_login": "Please enter a correct username or email and password.",
+    }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["username"].label = "Username or email"
+
 
 class SignupForm(UserCreationForm):
     username = forms.CharField(

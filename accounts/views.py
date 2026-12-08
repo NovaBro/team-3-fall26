@@ -3,7 +3,9 @@ import logging
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import logout
+from django.contrib.auth import views as auth_views
 from django.contrib.auth.decorators import login_required
+from django.contrib.messages.views import SuccessMessageMixin
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
@@ -12,7 +14,7 @@ from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import reverse, reverse_lazy
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import (
     url_has_allowed_host_and_scheme,
@@ -153,6 +155,33 @@ def resend_verification(request):
         )
         return redirect("accounts:login")
     return render(request, "registration/resend_verification.html", {"form": form})
+
+
+class PasswordResetView(SuccessMessageMixin, auth_views.PasswordResetView):
+    """Forgot password: email a reset link, then go back to log in.
+
+    Django only emails active accounts, so an unconfirmed signup can't use
+    this to skip email verification. The message is the same whether or not
+    the address has an account, so it doesn't reveal who's signed up.
+    """
+
+    template_name = "registration/password_reset.html"
+    email_template_name = "registration/password_reset_email.txt"
+    subject_template_name = "registration/password_reset_subject.txt"
+    success_url = reverse_lazy("accounts:login")
+    success_message = (
+        "If an account uses that email, we sent a link to reset your password."
+    )
+
+
+class PasswordResetConfirmView(
+    SuccessMessageMixin, auth_views.PasswordResetConfirmView
+):
+    """The link from the email: pick a new password, then log in."""
+
+    template_name = "registration/password_reset_confirm.html"
+    success_url = reverse_lazy("accounts:login")
+    success_message = "Password changed. Please log in."
 
 
 def verify_email(request, uidb64, token):
