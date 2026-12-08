@@ -25,12 +25,13 @@ from django.db.models import (
     Window,
 )
 from django.db.models.functions import Coalesce, Lower, Mod, NullIf, RowNumber, Trim
-from django.http import Http404, JsonResponse, QueryDict
+from django.http import Http404, HttpResponseBadRequest, JsonResponse, QueryDict
 from django.shortcuts import redirect, render
+from django.utils.dateparse import parse_time
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.urls import reverse
 from django.views.decorators.vary import vary_on_headers
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
 from accounts.checkin import DEFAULT_HEADLINE, picker_context, todays_log
 from assistant.recommend import personalized_picks
@@ -1584,6 +1585,39 @@ def place_panel(request):
             if score is not None:
                 ctx["health"] = score
     return render(request, "search/_place_panel.html", ctx)
+
+
+@require_GET
+def market_calendar(request):
+    """Send a farmers market visit to Google Calendar (#87)."""
+    from search.market_calendar import event_url, find_market, upcoming_sessions
+
+    market = find_market(request.GET.get("key", ""))
+    if market is None:
+        raise Http404("No such farmers market.")
+    chosen = request.GET.get("date", "")
+    session = next(
+        (s for s in upcoming_sessions(market) if s.day.isoformat() == chosen), None
+    )
+    if session is None:
+        return HttpResponseBadRequest("The market isn't open on that date.")
+    try:
+        # Left blank, the visit covers the market's full opening hours.
+        arrive = parse_time(request.GET.get("arrive", "")) or session.opens
+        leave = parse_time(request.GET.get("leave", "")) or session.closes
+        if arrive.tzinfo or leave.tzinfo:
+            raise ValueError
+        valid = session.opens <= arrive < leave <= session.closes
+    except ValueError:
+        valid = False
+    if not valid:
+        return HttpResponseBadRequest(
+            "Choose times between "
+            f"{session.opens:%I:%M %p} and {session.closes:%I:%M %p}, "
+            "arriving before you leave."
+        )
+    repeat = request.GET.get("repeat") == "1"
+    return redirect(event_url(market, session, arrive, leave, repeat))
 
 
 def search_suggest(request):

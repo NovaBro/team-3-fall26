@@ -431,3 +431,15 @@ body:has(.sp) { overflow: hidden; }
 .sp-detail .community-write-review:hover, .sp-detail .community-panel .pp-login-btn:hover { background: #0c447c !important; }
 .sp-detail .community-form--visitor { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
 :root[data-theme="dark"] .sp-detail .community-review-composer, :root[data-theme="dark"] .sp-detail .pp-login { background: #1b2633; border-color: #2c4a6e; }
+
+/* #87: Add to Google Calendar in the farmers market panel. */
+.pp-cal__note { margin: 8px 0 0 !important; font-size: 13px; line-height: 1.5; color: var(--sp-muted); }
+.pp-cal__form { display: grid; gap: 10px; margin-top: 12px; }
+.pp-cal__field { display: grid; gap: 4px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--sp-muted); }
+.pp-cal__field select, .pp-cal__field input { width: 100%; min-width: 0; box-sizing: border-box; min-height: 40px; padding: 6px 10px; border: 1px solid var(--sp-line); border-radius: 8px; background: transparent; color: var(--sp-ink); font: inherit; font-size: 14px; font-weight: 400; }
+.pp-cal__times { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pp-cal__repeat { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.pp-cal__repeat[hidden] { display: none; }
+.pp-cal__btn { min-height: 42px; border: 0; border-radius: 999px; background: #185fa5; color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.pp-cal__btn:hover { background: #0c447c; }
+:root[data-theme="dark"] .pp-cal__field select, :root[data-theme="dark"] .pp-cal__field input { background: #1b2633; color-scheme: dark; }

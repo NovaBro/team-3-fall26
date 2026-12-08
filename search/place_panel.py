@@ -7,7 +7,7 @@ healthy, what to order and links; markets and groceries get the basics.
 
 from urllib.parse import quote_plus
 
-from community.keys import GOOGLE
+from community.keys import FARMERS_MARKET, GOOGLE
 from community.models import (
     HealthScore,
     PlaceEnrichment,
@@ -17,6 +17,7 @@ from community.models import (
 )
 from restaurants.places import outside_nyc_bounds
 from search.find_food import _photo_url
+from search.market_calendar import find_market, is_seasonal, upcoming_sessions
 from search.menustat import top_low_calorie_meals
 from search.profile_options import GOAL_LABELS
 
@@ -70,6 +71,15 @@ def panel_context(key, name="", address="", category="", lat=None, lng=None):
         "directions": _directions(lat, lng, address),
     }
     if not key.startswith("google:"):
+        market = find_market(key) if category == FARMERS_MARKET else None
+        if market is not None:
+            ctx.update(
+                market_key=key,
+                market_days=market.days_of_operation,
+                market_hours=market.hours_of_operations,
+                market_sessions=upcoming_sessions(market),
+                market_seasonal=is_seasonal(market),
+            )
         return ctx
     place_id = key[len("google:") :]  # noqa: E203
     row = Restaurant.objects.filter(place_id=place_id).first()

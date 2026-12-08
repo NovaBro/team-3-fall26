@@ -379,3 +379,24 @@ document.addEventListener("pointerdown", (e) => {
   u.searchParams.set("back", location.pathname + location.search);
   a.href = u.pathname + u.search;
 }, true);
+
+// #87: Add to Google Calendar. Each market day has its own hours, so the time
+// limits and the repeat option follow the chosen day.
+(() => {
+  document.addEventListener("change", (e) => {
+    const form = e.target.closest?.(".pp-cal__form");
+    if (!form) return;
+    const { date, arrive, leave, repeat } = form.elements;
+    if (e.target === date) {
+      const { opens, closes, repeats } = date.selectedOptions[0].dataset;
+      [arrive, leave].forEach((input) => { input.min = opens; input.max = closes; });
+      arrive.value = opens;
+      leave.value = closes;
+      if (repeats === undefined) repeat.checked = false;
+      repeat.closest("label").hidden = repeats === undefined;
+    }
+    leave.setCustomValidity(
+      arrive.value && leave.value && arrive.value >= leave.value ? "Choose a time after you arrive." : ""
+    );
+  });
+})();

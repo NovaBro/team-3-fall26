@@ -11,6 +11,7 @@ urlpatterns = [
     path("location/", views.save_location, name="save_location"),
     path("search/", views.index, name="index"),
     path("search/panel/", views.place_panel, name="place_panel"),
+    path("search/market-calendar/", views.market_calendar, name="market_calendar"),
     path(
         "restaurant/<str:place_id>/", views.restaurant_detail, name="restaurant_detail"
     ),
