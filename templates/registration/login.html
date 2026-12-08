@@ -27,6 +27,7 @@
   <button type="submit" class="btn">Log in</button>
 </form>
 
+<p class="muted"><a href="{% url 'accounts:password_reset' %}">Forgot your password?</a></p>
 <p class="muted">No account yet? <a href="{% url 'accounts:signup' %}">Sign up</a></p>
 <p class="muted"><a href="{% url 'accounts:resend_verification' %}">Resend verification email</a></p>
 {% endblock %}
