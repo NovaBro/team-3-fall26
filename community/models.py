@@ -279,6 +279,100 @@ class UserPhoto(models.Model):
         return f"{self.user_id} photo of {self.subject}"
 
 
+class ContentReport(models.Model):
+    """A user flagging another user's comment or photo for an admin to review.
+
+    Exactly one of ``comment`` / ``photo`` is set. Deleting the reported item
+    deletes its reports too, so the admin queue never points at missing content.
+    One report per reporter per item: reporting again updates the reason.
+    """
+
+    SPAM = "spam"
+    OFFENSIVE = "offensive"
+    FALSE_INFO = "false_info"
+    OFF_TOPIC = "off_topic"
+    OTHER = "other"
+    REASON_CHOICES = [
+        (SPAM, "Spam or advertising"),
+        (OFFENSIVE, "Offensive or abusive"),
+        (FALSE_INFO, "False or misleading information"),
+        (OFF_TOPIC, "Not about this place"),
+        (OTHER, "Something else"),
+    ]
+
+    OPEN = "open"
+    RESOLVED = "resolved"
+    DISMISSED = "dismissed"
+    STATUS_CHOICES = [
+        (OPEN, "Open"),
+        (RESOLVED, "Resolved"),
+        (DISMISSED, "Dismissed"),
+    ]
+
+    subject = models.ForeignKey(
+        CommunitySubject, related_name="reports", on_delete=models.CASCADE
+    )
+    comment = models.ForeignKey(
+        UserComment,
+        null=True,
+        blank=True,
+        related_name="reports",
+        on_delete=models.CASCADE,
+    )
+    photo = models.ForeignKey(
+        UserPhoto,
+        null=True,
+        blank=True,
+        related_name="reports",
+        on_delete=models.CASCADE,
+    )
+    reporter_id = models.PositiveIntegerField()
+    reason = models.CharField(max_length=32, choices=REASON_CHOICES)
+    details = models.TextField(blank=True)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=OPEN)
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_by_id = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(comment__isnull=False, photo__isnull=True)
+                    | models.Q(comment__isnull=True, photo__isnull=False)
+                ),
+                name="community_report_one_target",
+            ),
+            models.UniqueConstraint(
+                fields=["reporter_id", "comment"],
+                condition=models.Q(comment__isnull=False),
+                name="community_report_reporter_comment",
+            ),
+            models.UniqueConstraint(
+                fields=["reporter_id", "photo"],
+                condition=models.Q(photo__isnull=False),
+                name="community_report_reporter_photo",
+            ),
+        ]
+
+    @property
+    def target(self):
+        return self.comment if self.comment_id else self.photo
+
+    @property
+    def author_id(self):
+        target = self.target
+        return target.user_id if target is not None else None
+
+    def __str__(self):
+        if self.comment_id:
+            what = f"comment {self.comment_id}"
+        else:
+            what = f"photo {self.photo_id}"
+        return f"{self.reporter_id} reported {what} ({self.reason})"
+
+
 class LocationLookup(models.Model):
     """Coordinates Google found for a dataset row that had none.
 

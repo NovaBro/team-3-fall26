@@ -11,6 +11,7 @@ from django.views.decorators.http import require_GET, require_POST
 from community.keys import FARMERS_MARKET, GOOGLE, GROCERY, KINDS
 from community.models import (
     CommunitySubject,
+    ContentReport,
     PlaceEnrichment,
     PlaceReview,
     UserComment,
@@ -23,6 +24,7 @@ GOOGLE_ENRICHMENT_KINDS = {GOOGLE, FARMERS_MARKET, GROCERY}
 COMMENT_LIMIT = 50
 PHOTO_LIMIT = 24
 COMMENT_MAX_LENGTH = 2000
+REPORT_DETAILS_MAX_LENGTH = 500
 # Keep under nginx client_max_body_size (Testing Party #177).
 PHOTO_MAX_BYTES = 8 * 1024 * 1024
 
@@ -132,6 +134,7 @@ def _photo_dict(photo, labels, viewer_id=None, comment_user_id=None):
         "author": labels.get(photo.user_id, "User"),
         "created_at": photo.created_at.isoformat(),
         "can_delete": _can_delete_photo(photo, viewer_id, comment_user_id),
+        "can_report": viewer_id is not None and photo.user_id != viewer_id,
     }
 
 
@@ -158,6 +161,7 @@ def _comment_dict(
         "created_at": comment.created_at.isoformat(),
         "photos": photos,
         "is_mine": viewer_id is not None and comment.user_id == viewer_id,
+        "can_report": viewer_id is not None and comment.user_id != viewer_id,
     }
     if ratings_by_user is not None:
         # The author's star rating for this place, shown on the review row (#200).
@@ -487,3 +491,67 @@ def photo_delete(request, kind, key, photo_id):
 
     transaction.on_commit(delete_unreferenced_image, using=using, robust=True)
     return JsonResponse(panel_payload(request, subject))
+
+
+def _report_target(subject, request):
+    """The comment or photo named in the POST, or an error response."""
+    comment_id = (request.POST.get("comment_id") or "").strip()
+    photo_id = (request.POST.get("photo_id") or "").strip()
+    if bool(comment_id) == bool(photo_id):
+        return None, JsonResponse(
+            {"error": "Choose one comment or photo to report."}, status=400
+        )
+    model, raw_id = (UserComment, comment_id) if comment_id else (UserPhoto, photo_id)
+    try:
+        pk = int(raw_id)
+    except ValueError:
+        return None, JsonResponse({"error": "Item not found."}, status=404)
+    target = model.objects.filter(pk=pk, subject=subject).first()
+    if target is None:
+        return None, JsonResponse({"error": "Item not found."}, status=404)
+    return target, None
+
+
+@login_required
+@require_POST
+def report(request, kind, key):
+    """Flag another user's comment or photo for the admin team (one per user)."""
+    subject = CommunitySubject.objects.filter(kind=kind, key=key).first()
+    if subject is None:
+        raise Http404("Place not found.")
+    target, error = _report_target(subject, request)
+    if error is not None:
+        return error
+    if target.user_id == request.user.id:
+        return JsonResponse({"error": "You cannot report your own post."}, status=400)
+    reason = request.POST.get("reason", "")
+    if reason not in dict(ContentReport.REASON_CHOICES):
+        return JsonResponse({"error": "Choose a reason for the report."}, status=400)
+    details = (request.POST.get("details") or "").strip()
+    if len(details) > REPORT_DETAILS_MAX_LENGTH:
+        return JsonResponse(
+            {"error": "Details must be 500 characters or fewer."}, status=400
+        )
+    if isinstance(target, UserComment):
+        lookup = {"comment": target}
+    else:
+        lookup = {"photo": target}
+    _report, created = ContentReport.objects.update_or_create(
+        reporter_id=request.user.id,
+        **lookup,
+        defaults={
+            "subject": subject,
+            "reason": reason,
+            "details": details,
+            # Reporting again re-opens a report an admin already closed.
+            "status": ContentReport.OPEN,
+            "resolved_at": None,
+            "resolved_by_id": None,
+        },
+    )
+    message = (
+        "Thanks. An admin will review this."
+        if created
+        else "You already reported this. We updated your report."
+    )
+    return JsonResponse({"ok": True, "message": message})

@@ -1707,3 +1707,8 @@ a.menu-picks__basis { color: var(--accent); }
   background: var(--danger);
   color: #fff;
 }
+
+/* Report a comment or photo */
+.community-report { margin-top: 4px; }
+.community-form--report select { width: 100%; margin-bottom: 6px; }
+.community-report__status { margin: 4px 0 0; font-size: 12px; }

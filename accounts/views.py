@@ -15,6 +15,7 @@ from django.db.models import Count, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
+from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import (
     url_has_allowed_host_and_scheme,
@@ -35,6 +36,7 @@ from accounts.models import MoodLog, UserProfile
 from accounts.mood import NYC_TZ, today_ny, upsert_today_mood
 from accounts.tokens import email_verification_token
 from community.models import (
+    ContentReport,
     RecommendationFeedback,
     UserComment,
     UserPhoto,
@@ -443,7 +445,7 @@ def admin_dashboard(request):
         raise PermissionDenied
 
     tab = request.GET.get("tab", "overview")
-    if tab not in {"overview", "users", "comments"}:
+    if tab not in {"overview", "users", "comments", "reports"}:
         tab = "overview"
     context = {
         "active_tab": tab,
@@ -451,6 +453,9 @@ def admin_dashboard(request):
         "active_user_count": User.objects.filter(is_active=True).count(),
         "comment_count": UserComment.objects.count(),
         "rating_count": UserRating.objects.count(),
+        "open_report_count": ContentReport.objects.filter(
+            status=ContentReport.OPEN
+        ).count(),
     }
 
     if tab == "users":
@@ -527,7 +532,178 @@ def admin_dashboard(request):
             }
         )
 
+    if tab == "reports":
+        context.update(_admin_report_context(request))
+
     return render(request, "accounts/admin_dashboard.html", context)
+
+
+ADMIN_REPORT_STATUSES = {"open", "resolved", "dismissed", "all"}
+
+
+def _admin_report_context(request):
+    status = request.GET.get("status", ContentReport.OPEN)
+    if status not in ADMIN_REPORT_STATUSES:
+        status = ContentReport.OPEN
+    reports = ContentReport.objects.select_related(
+        "subject", "comment", "photo"
+    ).order_by("-created_at", "-pk")
+    if status != "all":
+        reports = reports.filter(status=status)
+    report_page = Paginator(reports, ADMIN_PAGE_SIZE).get_page(request.GET.get("page"))
+    rows = list(report_page.object_list)
+    people = _admin_author_labels(
+        {r.reporter_id for r in rows}
+        | {r.author_id for r in rows if r.author_id is not None}
+        | {r.resolved_by_id for r in rows if r.resolved_by_id is not None}
+    )
+    inactive_authors = set(
+        User.objects.filter(
+            pk__in={r.author_id for r in rows if r.author_id is not None},
+            is_active=False,
+        ).values_list("pk", flat=True)
+    )
+    # How many open reports each item has, so repeat offenders stand out.
+    open_counts = {}
+    for field in ("comment_id", "photo_id"):
+        ids = {getattr(r, field) for r in rows if getattr(r, field)}
+        open_rows = (
+            ContentReport.objects.filter(
+                status=ContentReport.OPEN, **{f"{field}__in": ids}
+            )
+            .values(field)
+            .annotate(total=Count("id"))
+        )
+        for row in open_rows:
+            open_counts[(field, row[field])] = row["total"]
+    return {
+        "report_status": status,
+        "report_page": report_page,
+        "admin_reports": [
+            {
+                "report": r,
+                "reporter": people.get(r.reporter_id, "Former account"),
+                "author": people.get(r.author_id, "Former account"),
+                "author_id": r.author_id,
+                "author_suspended": r.author_id in inactive_authors,
+                "resolved_by": people.get(r.resolved_by_id, ""),
+                "open_count": open_counts.get(
+                    (
+                        ("comment_id", r.comment_id)
+                        if r.comment_id
+                        else ("photo_id", r.photo_id)
+                    ),
+                    0,
+                ),
+            }
+            for r in rows
+        ],
+    }
+
+
+def _close_reports(reports, status, admin_user):
+    reports.filter(status=ContentReport.OPEN).update(
+        status=status, resolved_at=timezone.now(), resolved_by_id=admin_user.pk
+    )
+
+
+def _delete_reported_photo(photo):
+    image = photo.image
+    photo.delete()
+    if image and not UserPhoto.objects.filter(image=image.name).exists():
+        image.delete(save=False)
+
+
+@require_POST
+@login_required
+def admin_report_action(request, report_id):
+    """Dismiss a report, delete the reported item, or suspend its author."""
+    if not request.user.is_superuser:
+        raise PermissionDenied
+
+    report = get_object_or_404(
+        ContentReport.objects.select_related("comment", "photo"), pk=report_id
+    )
+    action = request.POST.get("action", "")
+    target = report.target
+    same_target = ContentReport.objects.filter(
+        comment_id=report.comment_id, photo_id=report.photo_id
+    )
+
+    if action == "dismiss":
+        _close_reports(same_target, ContentReport.DISMISSED, request.user)
+        messages.success(request, "Report dismissed.")
+    elif action == "delete":
+        if target is None:
+            messages.error(request, "That item was already removed.")
+        elif isinstance(target, UserPhoto):
+            _delete_reported_photo(target)
+            messages.success(request, "Photo was deleted.")
+        else:
+            target.delete()
+            messages.success(request, "Comment was deleted.")
+    elif action == "suspend":
+        author = User.objects.filter(pk=report.author_id).first()
+        if author is None:
+            messages.error(request, "The author's account no longer exists.")
+        elif author.pk == request.user.pk or author.is_superuser:
+            messages.error(request, "Administrator accounts cannot be suspended.")
+        else:
+            author.is_active = False
+            author.save(update_fields=["is_active"])
+            _close_reports(same_target, ContentReport.RESOLVED, request.user)
+            messages.success(request, f'Account "{author.username}" was suspended.')
+    else:
+        messages.error(request, "Unknown action.")
+
+    next_url = request.POST.get("next", "")
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return redirect(next_url)
+    return redirect(reverse("accounts:admin_dashboard") + "?tab=reports")
+
+
+def _redirect_back(request, fallback):
+    next_url = request.POST.get("next", "")
+    if next_url and url_has_allowed_host_and_scheme(
+        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return redirect(next_url)
+    return redirect(fallback)
+
+
+@require_POST
+@login_required
+def admin_reactivate_user(request, user_id):
+    """Undo a suspension so the person can log in again."""
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    managed_user = get_object_or_404(User, pk=user_id)
+    managed_user.is_active = True
+    managed_user.save(update_fields=["is_active"])
+    messages.success(request, f'Account "{managed_user.username}" was reactivated.')
+    return _redirect_back(
+        request, reverse("accounts:admin_user_detail", args=[managed_user.pk])
+    )
+
+
+@require_POST
+@login_required
+def admin_suspend_user(request, user_id):
+    """Block an account from logging in without deleting anything it posted."""
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    managed_user = get_object_or_404(User, pk=user_id)
+    if managed_user.pk == request.user.pk or managed_user.is_superuser:
+        messages.error(request, "Administrator accounts cannot be suspended.")
+    else:
+        managed_user.is_active = False
+        managed_user.save(update_fields=["is_active"])
+        messages.success(request, f'Account "{managed_user.username}" was suspended.')
+    return _redirect_back(
+        request, reverse("accounts:admin_user_detail", args=[managed_user.pk])
+    )
 
 
 @login_required
