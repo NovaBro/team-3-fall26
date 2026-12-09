@@ -33,6 +33,18 @@
       <button type="submit" class="btn btn-danger">Delete account</button>
     </form>
   {% endif %}
+  {% if managed_user.is_active and managed_user.pk != request.user.pk and not managed_user.is_superuser %}
+    <form method="post" action="{% url 'accounts:admin_suspend_user' managed_user.pk %}" onsubmit="return confirm('Suspend {{ managed_user.username|escapejs }}? They will not be able to log in.');">
+      {% csrf_token %}
+      <button type="submit" class="btn">Suspend account</button>
+    </form>
+  {% endif %}
+  {% if not managed_user.is_active %}
+    <form method="post" action="{% url 'accounts:admin_reactivate_user' managed_user.pk %}" onsubmit="return confirm('Reactivate {{ managed_user.username }}?');">
+      {% csrf_token %}
+      <button type="submit" class="btn">Reactivate account</button>
+    </form>
+  {% endif %}
 </section>
 
 <section class="form-section">
