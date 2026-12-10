@@ -51,6 +51,21 @@ urlpatterns = [
         views.admin_delete_comment,
         name="admin_delete_comment",
     ),
+    path(
+        "admin-dashboard/reports/<int:report_id>/action/",
+        views.admin_report_action,
+        name="admin_report_action",
+    ),
+    path(
+        "admin-dashboard/users/<int:user_id>/reactivate/",
+        views.admin_reactivate_user,
+        name="admin_reactivate_user",
+    ),
+    path(
+        "admin-dashboard/users/<int:user_id>/suspend/",
+        views.admin_suspend_user,
+        name="admin_suspend_user",
+    ),
     path("profile/", views.profile, name="profile"),
     path("checkin/", views.quick_checkin, name="quick_checkin"),
     path(

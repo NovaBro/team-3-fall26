@@ -13,5 +13,6 @@ urlpatterns = [
         views.photo_delete,
         name="photo_delete",
     ),
+    path("<slug:kind>/<path:key>/report/", views.report, name="report"),
     path("<slug:kind>/<path:key>/", views.detail, name="detail"),
 ]

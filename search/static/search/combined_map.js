@@ -406,7 +406,103 @@
       });
       figure.appendChild(remove);
     }
+    if (photo.can_report && photo.id) {
+      figure.appendChild(createReportControl(point, { photoId: photo.id, label: "Report photo" }));
+    }
     return figure;
+  }
+
+  // Must match community.models.ContentReport.REASON_CHOICES.
+  const REPORT_REASONS = [
+    ["spam", "Spam or advertising"],
+    ["offensive", "Offensive or abusive"],
+    ["false_info", "False or misleading information"],
+    ["off_topic", "Not about this place"],
+    ["other", "Something else"],
+  ];
+
+  // A "Report" toggle plus its small form. Sends to /community/<kind>/<key>/report/
+  // and shows the answer in place; the panel is not re-rendered.
+  function createReportControl(point, options) {
+    const wrap = document.createElement("div");
+    wrap.className = "community-report";
+    const form = document.createElement("form");
+    form.className = "community-form community-form--report";
+
+    const select = document.createElement("select");
+    select.name = "reason";
+    select.required = true;
+    select.setAttribute("aria-label", "Why are you reporting this?");
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "Why are you reporting this?";
+    select.appendChild(blank);
+    REPORT_REASONS.forEach(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    });
+    form.appendChild(select);
+
+    const details = document.createElement("textarea");
+    details.name = "details";
+    details.rows = 2;
+    details.maxLength = 500;
+    details.placeholder = "Add details (optional)";
+    details.setAttribute("aria-label", "Details (optional)");
+    form.appendChild(details);
+
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "btn";
+    submit.textContent = "Send report";
+    form.appendChild(submit);
+
+    const status = document.createElement("p");
+    status.className = "muted community-report__status";
+    status.setAttribute("role", "status");
+    status.hidden = true;
+
+    const toggle = createToggle(options.label || "Report", form);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!select.value) return;
+      const data = new FormData(form);
+      if (options.commentId) data.set("comment_id", String(options.commentId));
+      if (options.photoId) data.set("photo_id", String(options.photoId));
+      submit.disabled = true;
+      let message = "Could not send the report.";
+      let ok = false;
+      try {
+        const response = await fetch(communityUrl(point, "report"), {
+          method: "POST",
+          body: data,
+          headers: { Accept: "application/json", "X-CSRFToken": csrfToken() },
+          redirect: "manual",
+        });
+        if (response.type === "opaqueredirect" || response.status === 302 || response.status === 0) {
+          message = "Log in to report.";
+        } else {
+          const payload = await response.json().catch(() => ({}));
+          ok = response.ok;
+          message = payload.message || payload.error || message;
+        }
+      } catch (_error) {
+        // keep the default message
+      }
+      submit.disabled = false;
+      status.textContent = message;
+      status.className = ok ? "muted community-report__status" : "community-error community-report__status";
+      status.hidden = false;
+      if (ok) {
+        form.hidden = true;
+        toggle.textContent = "Reported";
+        toggle.disabled = true;
+      }
+    });
+    wrap.append(toggle, form, status);
+    return wrap;
   }
 
   function createToggle(label, form) {
@@ -473,6 +569,9 @@
     (comment.photos || []).forEach((photo) => {
       block.appendChild(renderPhoto(point, photo));
     });
+    if (comment.can_report && comment.id) {
+      block.appendChild(createReportControl(point, { commentId: comment.id }));
+    }
 
     (comment.replies || []).forEach((reply) => {
       block.appendChild(renderComment(point, payload, reply, { isReply: true }));
