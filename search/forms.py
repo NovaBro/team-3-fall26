@@ -107,8 +107,8 @@ class FindFoodForm(RestaurantFilterForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # Saved restaurants filter diets by cuisine (e.g. kosher), live Google
-        # results by place type (e.g. halal); offer both.
+        # Saved restaurants filter by their Gemini diet label (every diet), live
+        # Google results by place type (all but kosher); offer them all.
         self.fields["diet"].choices = DIET_CHOICES
 
     def clean(self):
@@ -122,12 +122,6 @@ class FindFoodForm(RestaurantFilterForm):
                 data[name] = self.fields[name].to_python(None)
         diet = data.get("diet")
         if diet and RESTAURANT in data["types"]:
-            if data["source"] == SAVED and not DIETS[diet]["cuisines"]:
-                self.add_error(
-                    "diet",
-                    f"{DIETS[diet]['label']} is only available with Google Places "
-                    "restaurant results.",
-                )
             if data["source"] == GOOGLE and not DIETS[diet]["google"]:
                 self.add_error(
                     "diet",

@@ -16,6 +16,7 @@ from community.models import (
     Restaurant,
 )
 from restaurants.places import outside_nyc_bounds
+from search.diet_classify import current_label, diets_for
 from search.find_food import _photo_url
 from search.market_calendar import find_market, is_seasonal, upcoming_sessions
 from search.menustat import top_low_calorie_meals
@@ -150,6 +151,7 @@ def panel_context(key, name="", address="", category="", lat=None, lng=None):
         name=name,
         address=address,
         kind_label=(row and row.cuisine) or "Restaurant",
+        diets=[label for _key, label in diets_for(current_label(place_id))],
         boro=(row and row.boro) or "",
         is_restaurant=True,
         photo=_photo_url(row and row.photo_name),

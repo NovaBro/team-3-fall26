@@ -79,8 +79,9 @@ ALLERGIES = {
     },
 }
 
-# Diets are matched to restaurants that specialize in them.
-#   cuisines:     DOHMH cuisines for the homepage search (None = not offered there)
+# Saved restaurants are matched by their Gemini diet label (community.DietLabel,
+# see search/diet_classify.py); these entries say how to match without one.
+#   cuisines:     cuisines that count for restaurants not yet labeled (None = none)
 #   google:       how /restaurants/ asks Google (None = not offered there)
 #       query:    words used in the Text Search query
 # type: strict Google place type, if one exists
@@ -121,7 +122,7 @@ DIETS = {
 }
 
 ALLERGY_CHOICES = [(key, a["label"]) for key, a in ALLERGIES.items()]
-HOMEPAGE_DIET_CHOICES = [(key, d["label"]) for key, d in DIETS.items() if d["cuisines"]]
+HOMEPAGE_DIET_CHOICES = [(key, d["label"]) for key, d in DIETS.items()]
 GOOGLE_DIET_CHOICES = [(key, d["label"]) for key, d in DIETS.items() if d["google"]]
 
 
