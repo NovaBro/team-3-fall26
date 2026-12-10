@@ -21,7 +21,7 @@ from community.keys import (
 )
 from community.models import PRICE_LEVEL_LABELS, Restaurant
 from restaurants.boroughs import ZIP_BOROUGHS, zip_from_address
-from restaurants.diet_filters import DIETS, risky_cuisines
+from restaurants.diet_filters import risky_cuisines
 from restaurants.places import (
     METERS_PER_MILE,
     PRICE_LEVELS,
@@ -385,7 +385,9 @@ def restaurant_rows(data):
             any_of |= Q(cuisine__istartswith=name)
         qs = qs.filter(any_of)
     if data.get("diet"):
-        qs = qs.filter(cuisine__in=DIETS[data["diet"]]["cuisines"] or [])
+        from search.diet_classify import diet_q
+
+        qs = qs.filter(diet_q(data["diet"]))
     if data.get("avoid"):
         qs = qs.exclude(cuisine__in=risky_cuisines(data["avoid"]))
     if data.get("price"):

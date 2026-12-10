@@ -397,3 +397,33 @@ class MenuEstimate(models.Model):
 
     def __str__(self):
         return f"{self.place_id} ({len(self.items)} items)"
+
+
+class DietLabel(models.Model):
+    """Which diets a restaurant serves well, judged by Gemini.
+
+    Filled by ``python manage.py classify_diets`` from the restaurant's Google
+    reviews and its menu (MenuStat if it is a chain, else the Gemini-estimated
+    menu); see search/diet_classify.py. These are AI judgments, not facts:
+    halal and kosher mean "reported in reviews or menus", not certified.
+    """
+
+    MENUSTAT = "menustat"
+    ESTIMATE = "estimate"
+    MENU_SOURCES = [(MENUSTAT, "MenuStat"), (ESTIMATE, "Estimated by AI"), ("", "None")]
+
+    place_id = models.CharField(max_length=255, unique=True)
+    vegetarian = models.BooleanField(default=False)
+    vegan = models.BooleanField(default=False)
+    pescatarian = models.BooleanField(default=False)
+    keto = models.BooleanField(default=False)
+    halal = models.BooleanField(default=False)
+    kosher = models.BooleanField(default=False)
+    # {diet key: short reason}, only for diets marked yes.
+    reasons = models.JSONField(default=dict, blank=True)
+    menu_source = models.CharField(max_length=16, blank=True, choices=MENU_SOURCES)
+    model_name = models.CharField(max_length=128, blank=True)
+    computed_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.place_id} diets"

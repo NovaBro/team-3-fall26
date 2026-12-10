@@ -116,9 +116,9 @@ class RestaurantSearchTests(TestCase):
         make_restaurant("6", "Prime Cuts", cuisine="Steakhouse")
         self.assertEqual(self.names({"diet": "keto"}), ["Prime Cuts"])
 
-    def test_halal_needs_live_google_results(self):
+    def test_halal_works_on_saved_results(self):
         response = self.get({"diet": "halal"})
-        self.assertContains(response, "Halal is only available with Google Places")
+        self.assertNotIn("diet", response.context["form"].errors)
         self.assertEqual(response.context["items"], [])
 
     def test_avoid_shellfish_excludes_shellfish_heavy_cuisines(self):

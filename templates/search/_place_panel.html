@@ -7,6 +7,7 @@
       </p>
     {% endif %}
     <p class="pp-muted">{{ kind_label }}{% if boro %} · {{ boro }}{% endif %}</p>
+    {% if diets %}<p class="pp-muted pp-diets">Diet options: {{ diets|join:", " }} <small>(AI-classified from reviews and menus; confirm with the restaurant)</small></p>{% endif %}
 
     {% if is_restaurant %}
     <nav class="pp-tabs" aria-label="Sections">
