@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("community", "0015_invalidate_reported_menustat_caches"),
+        ("community", "0016_contentreport"),
     ]
 
     operations = [
