@@ -92,6 +92,27 @@ class RestaurantSearchTests(TestCase):
     def test_cuisine_filter(self):
         self.assertEqual(self.names({"cuisine": "Thai"}), ["Thai Garden"])
 
+    def test_vietnamese_filter_matches_vietnamese_label(self):
+        make_restaurant("8", "Pho Viet Nam", cuisine="Vietnamese", boro="Brooklyn")
+        self.assertEqual(self.names({"cuisine": "Vietnamese"}), ["Pho Viet Nam"])
+
+    def test_vietnamese_filter_after_southeast_asian_rewrite(self):
+        # Old Google mapping stored vietnamese_restaurant as Southeast Asian;
+        # migration 0018 rewrites those rows to Vietnamese.
+        make_restaurant(
+            "9", "Nha Trang One", cuisine="Southeast Asian", boro="Manhattan"
+        )
+        from community.models import Restaurant
+
+        Restaurant.objects.filter(cuisine="Southeast Asian").update(
+            cuisine="Vietnamese"
+        )
+        self.assertEqual(self.names({"cuisine": "Vietnamese"}), ["Nha Trang One"])
+
+    def test_avoid_nuts_excludes_vietnamese(self):
+        make_restaurant("10", "Pho Spot", cuisine="Vietnamese")
+        self.assertNotIn("Pho Spot", self.names({"avoid": "nuts"}))
+
     def test_diet_filter_matches_specialized_cuisine(self):
         self.assertEqual(self.names({"diet": "vegan"}), ["Green Leaf"])
         self.assertEqual(self.names({"diet": "vegetarian"}), ["Green Leaf"])

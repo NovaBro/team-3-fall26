@@ -57,7 +57,7 @@ CUISINE_OPTIONS = (
     _food("Japanese", {"Japanese", "Chinese/Japanese"}),
     _food("Korean", {"Korean"}),
     _food("Thai", {"Thai"}),
-    _food("Vietnamese", {"Southeast Asian"}, ("vietnamese", "pho", "banh mi")),
+    _food("Vietnamese", {"Vietnamese"}, ("vietnamese", "pho", "banh mi")),
     _food("Southeast Asian", {"Southeast Asian", "Indonesian", "Filipino"}),
     _food("Filipino", {"Filipino"}),
     _food("Indian", {"Indian", "Pakistani", "Bangladeshi"}),
