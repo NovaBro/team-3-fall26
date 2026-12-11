@@ -5,9 +5,10 @@
 {% block main_class %}restaurant-main{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{% static 'search/homepage.css' %}?v=69">
+<link rel="stylesheet" href="{% static 'search/homepage.css' %}?v=70">
+<script src="{% static 'search/location_menu.js' %}?v=2" defer></script>
 <script src="{% static 'search/explore_like.js' %}?v=4" defer></script>
-<script src="{% static 'search/mood_checkin.js' %}?v=5" defer></script>
+<script src="{% static 'search/mood_checkin.js' %}?v=6" defer></script>
 <script>window.TOP_PICKS_RERANK_URL = "{% url 'search:rerank_top_picks' %}";</script>
 {% endblock %}
 
@@ -27,14 +28,45 @@
       <div class="top-picks__title-row">
       <form class="top-picks__title-form" method="get">
         <h2 id="top-picks-title">{% if personalized_picks %}Picked for you{% else %}Today's Top Picks{% endif %} in
-          <label class="sr-only" for="restaurant-boro">Select your location</label><select id="restaurant-boro" name="boro" class="top-picks__boro" onchange="this.form.submit()">
+          <label class="sr-only" for="restaurant-boro">Choose a borough or enter a location manually</label>
+          <span class="top-picks__location">
+            <input id="top-picks-address" form="top-picks-address-form" name="address" type="text"
+                   aria-label="Street address or neighborhood" placeholder="Address or neighborhood"
+                   autocomplete="street-address" value="{{ address }}"{% if not address %} hidden{% endif %}>
+            <select id="restaurant-boro" name="boro" class="top-picks__boro">
             <option value="">New York</option>
             {% for boro in borough_options %}
               <option value="{{ boro }}" {% if selected_boro == boro %}selected{% endif %}>{{ boro|title }}</option>
             {% endfor %}
-          </select></h2>
-        <noscript><button type="submit" class="btn">Apply</button></noscript>
+            <option value="__manual__" {% if address %}selected{% endif %}>Enter manually…</option>
+          </select><button type="button" id="location-trigger" hidden
+              popovertarget="location-menu" aria-haspopup="menu" aria-expanded="false"></button></span></h2>
+        <div id="location-menu" popover role="menu" aria-label="Choose a location"></div>
       </form>
+      <form id="top-picks-address-form" class="top-picks__address-form{% if not address %} is-hidden{% endif %}" method="get" role="search" aria-label="Find picks near an address">
+        <button class="btn" type="submit">Update picks</button>
+      </form>
+      <script>
+        (function () {
+          var select = document.getElementById("restaurant-boro");
+          var addressForm = document.getElementById("top-picks-address-form");
+          var input = document.getElementById("top-picks-address");
+          if (!select || !addressForm || !input) return;
+          function syncAddressField() {
+            input.hidden = select.value !== "__manual__";
+            addressForm.classList.toggle("is-hidden", input.hidden);
+          }
+          window.addEventListener("pageshow", syncAddressField);
+          select.addEventListener("change", function () {
+            syncAddressField();
+            if (!input.hidden) {
+              input.focus();
+            } else {
+              select.form.submit();
+            }
+          });
+        }());
+      </script>
       {% if show_checkin %}
       <div class="mood-pick" aria-label="Today's check-in">
         {% include "search/_checkin_menu.html" with kind="mood" caption="Mood" now=mood_now options=mood_options %}
@@ -43,6 +75,7 @@
       {% endif %}
       </div>
       <p class="top-picks__subtitle muted">{% if user.is_authenticated %}{{ top_picks_subtitle }}{% else %}<span class="tp-nudge">Picks for everyone today. <a href="{% url 'accounts:login' %}">Log in</a> or <a href="{% url 'accounts:signup' %}">sign up</a> to make them yours.{# step209 #}</span>{% endif %}</p>
+      {% if address_error %}<p class="top-picks__address-error" role="status">{{ address_error }}</p>{% endif %}
     </div>
     {% if top_picks %}<div class="top-picks__grid">
       {% include "search/_top_picks_grid.html" %}
@@ -55,13 +88,13 @@
       <div class="restaurant-list-header__copy xm-head">
         <p class="xm-kicker">More to try</p>
         <h2 id="restaurant-list-title" class="xm-title">Explore more</h2>
-        <p class="xm-sub">Fresh places across <span class="xm-place">{% if selected_boro %}{{ selected_boro|title }}{% else %}New York{% endif %}</span>, every day.</p>
+        <p class="xm-sub">{% if address and not address_error %}Close to <span class="xm-place">{{ address }}</span>.{% else %}Fresh places across <span class="xm-place">{% if selected_boro %}{{ selected_boro|title }}{% else %}New York{% endif %}</span>, every day.{% endif %}</p>
       </div>
 
       <nav class="restaurant-pagination" aria-label="Restaurant pages">
-        {% if page_obj.has_previous %}<a href="?boro={{ selected_boro|urlencode }}&amp;page={{ page_obj.previous_page_number }}" rel="prev" aria-label="Previous page">&larr;</a>{% endif %}
+        {% if page_obj.has_previous %}<a href="?{% if address %}address={{ address|urlencode }}{% else %}boro={{ selected_boro|urlencode }}{% endif %}&amp;page={{ page_obj.previous_page_number }}" rel="prev" aria-label="Previous page">&larr;</a>{% endif %}
         <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
-        {% if page_obj.has_next %}<a href="?boro={{ selected_boro|urlencode }}&amp;page={{ page_obj.next_page_number }}" rel="next" aria-label="Next page">&rarr;</a>{% endif %}
+        {% if page_obj.has_next %}<a href="?{% if address %}address={{ address|urlencode }}{% else %}boro={{ selected_boro|urlencode }}{% endif %}&amp;page={{ page_obj.next_page_number }}" rel="next" aria-label="Next page">&rarr;</a>{% endif %}
       </nav>
     </div>
 
@@ -178,8 +211,6 @@
     ["fontSize", "fontFamily", "fontWeight", "letterSpacing", "lineHeight"].forEach(function (k) { b.style.setProperty(k.replace(/[A-Z]/g, function (m) { return "-" + m.toLowerCase(); }), st[k], "important"); });
   })();
 </script>
-<script src="{% static 'search/boro_reel.js' %}?v=3"></script>
-
 <script>
   // step188: region picker - same look day/night, blue-gray.
   (function () {

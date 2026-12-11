@@ -286,7 +286,9 @@ class FindFoodPageTests(FindFoodData):
         ]
         # Joe's is $; Pricey is $$$; Taco has no price and sinks last.
         self.assertEqual(cheap_first[0], "Joe's Pizza")
-        self.assertLess(cheap_first.index("Pricey Steak"), cheap_first.index("Taco Town"))
+        self.assertLess(
+            cheap_first.index("Pricey Steak"), cheap_first.index("Taco Town")
+        )
 
     def test_sort_by_health_and_distance(self):
         HealthScore.objects.create(place_id="1", score=0.9)
@@ -330,9 +332,7 @@ class FindFoodPageTests(FindFoodData):
         self.assertEqual(response.context["current_sort"], "distance")
         self.assertContains(response, "Using ZIP 11201 as your starting point")
         joe = next(
-            item
-            for item in response.context["items"]
-            if item["name"] == "Joe's Pizza"
+            item for item in response.context["items"] if item["name"] == "Joe's Pizza"
         )
         self.assertIsNotNone(joe["distance_mi"])
         # GPS still wins over ZIP for the origin.

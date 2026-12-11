@@ -1,5 +1,6 @@
 import hashlib
 import logging
+import math
 from collections import Counter
 from datetime import datetime
 from urllib.parse import urlencode, urlsplit, urlunsplit
@@ -48,7 +49,7 @@ from community.models import (
     UserRating,
 )
 from restaurants.diet_filters import ALLERGY_CHOICES, HOMEPAGE_DIET_CHOICES
-from restaurants.places import PlacesError, outside_nyc_bounds
+from restaurants.places import PlacesError, distance_m, locate_place, outside_nyc_bounds
 from search import ai_scores, find_food, menu_estimate, reason_writer, what_to_order
 from search.cook_at_home import (
     cook_at_home_picks,
@@ -437,7 +438,9 @@ def _mood_boost_cuisines(mood_check_in):
     return set()
 
 
-def _build_candidate_pool(profile, prefs=None, seed="", boro="", mood_check_in=None):
+def _build_candidate_pool(
+    profile, prefs=None, seed="", boro="", mood_check_in=None, location=None
+):
     """Top picks candidates: the first POOL_SIZE places for a meal (rated
     PICK_MIN_RATING or better, or not rated yet) in the viewer's ranking, the
     same list Explore more shows, plus
@@ -464,6 +467,10 @@ def _build_candidate_pool(profile, prefs=None, seed="", boro="", mood_check_in=N
         if in_boro:
             rows = rows.filter(boro__iexact=in_boro)
         return rows.order_by(*RANK_ORDER)
+
+    if location is not None:
+        nearby = _with_location_distance(meal_places(), location)
+        return list(nearby.order_by("distance_squared", *RANK_ORDER)[:POOL_SIZE])
 
     # The first POOL_SIZE places, at most MAX_PER_CUISINE of one cuisine (so a
     # liked cuisine can't fill the list); short of places, the rest refill it.
@@ -587,7 +594,7 @@ def _claude_picks(request, count):
     return picks
 
 
-def _top_picks(request, count=3, boro=""):
+def _top_picks(request, count=3, boro="", location=None):
     """Return the top *count* picks.
 
     Logged-in users with a profile get Claude's ranking when it's available and
@@ -599,11 +606,13 @@ def _top_picks(request, count=3, boro=""):
     prefs = _feedback_prefs(request)
     mood_check_in = _mood_check_in_for(request)
     user_id = request.user.pk if request.user.is_authenticated else None
-    user_coords = user_latlng(request.user) if user_id is not None else None
+    user_coords = location or (
+        user_latlng(request.user) if user_id is not None else None
+    )
     user_lat = user_coords[0] if user_coords else None
     user_lng = user_coords[1] if user_coords else None
     hidden = prefs.hidden if prefs is not None else set()
-    picks = [] if boro else _claude_picks(request, count)
+    picks = [] if boro or location is not None else _claude_picks(request, count)
     picks = [pick for pick in picks if pick["place_id"] not in hidden]
     ranked_by_claude = bool(picks)
     if not ranked_by_claude:
@@ -613,6 +622,7 @@ def _top_picks(request, count=3, boro=""):
             _ranking_seed(request, boro),
             boro,
             mood_check_in=mood_check_in,
+            location=location,
         )
     if not picks:
         return []
@@ -693,13 +703,21 @@ def _top_picks(request, count=3, boro=""):
         pick["reasons"] = breakdown["reasons"]
         pick["allergy_warnings"] = breakdown["allergy_warnings"]
         pick["feedback"] = feedback_values.get(place_id, 0)
+        if location is not None and place_lat is not None and place_lng is not None:
+            # Explicit address searches should prioritize nearby candidates,
+            # even when no mood/energy check-in is active.
+            miles = distance_m(user_lat, user_lng, place_lat, place_lng) / 1609.344
+            # Proximity has three times the range of the usual ~100-point
+            # restaurant score. Its influence halves at one mile.
+            pick["score"] += 300.0 / (1.0 + miles)
 
     seed = _ranking_seed(request, boro)
-    _store_top_picks_pool(user_id, boro, seed, picks)
+    if location is None:
+        _store_top_picks_pool(user_id, boro, seed, picks)
 
     # With a mood check-in, rule-based scores (including mood/energy) win the
     # final order; Claude may still have shortlisted and attached ai_reason.
-    if ranked_by_claude and mood_check_in is None:
+    if ranked_by_claude and mood_check_in is None and location is None:
         return picks[:count]
     return pick_top(picks, count)
 
@@ -851,6 +869,16 @@ TASTE_PULL = 3  # liked / favorite places sit about 3x earlier within a score
 MAX_PER_CUISINE = 5  # Top picks candidates: at most this many of one cuisine
 
 
+def _with_location_distance(rows, location):
+    """Approximate local distance for ordering NYC restaurants in SQL."""
+    lat, lng = location
+    north = F("latitude") - lat
+    east = (F("longitude") - lng) * math.cos(math.radians(lat))
+    return rows.filter(latitude__isnull=False, longitude__isnull=False).annotate(
+        distance_squared=north * north + east * east
+    )
+
+
 def _explore_rows(request=None, boro=""):
     """All restaurants for "Explore more", in the viewer's ranking: best DB
     score first; within a score, shuffled with the same daily per-viewer seed
@@ -862,12 +890,7 @@ def _explore_rows(request=None, boro=""):
     return _ranked_rows(multiplier, prefs, profile).order_by(*RANK_ORDER)
 
 
-def _one_per_chain(rows, shown_ids=()):
-    """Explore more lists a chain once, at its best-ranked branch (#183).
-
-    Branches of a chain already shown in Top picks are left out too, so a name
-    appears at most once on the Home page. Rows are ranked as in RANK_ORDER.
-    """
+def _one_per_chain(rows, shown_ids=(), order=RANK_ORDER):
     shown_names = {
         name.casefold()
         for name in Restaurant.objects.filter(place_id__in=list(shown_ids))
@@ -881,13 +904,17 @@ def _one_per_chain(rows, shown_ids=()):
         rows = rows.exclude(same_name)
     # A nameless row is its own "chain", so such rows are never merged.
     chain = Coalesce(NullIf(Lower(Trim("name")), Value("")), "place_id")
-    return rows.annotate(
-        branch_number=Window(
-            RowNumber(),
-            partition_by=chain,
-            order_by=[F("rank").desc(), F("order_key").asc(), F("place_id").asc()],
+    return (
+        rows.annotate(
+            branch_number=Window(
+                RowNumber(),
+                partition_by=chain,
+                order_by=order,
+            )
         )
-    ).filter(branch_number=1)
+        .filter(branch_number=1)
+        .order_by(*order)
+    )
 
 
 TOP_PICKS_SESSION_KEY = "top_picks_today"
@@ -896,6 +923,18 @@ TOP_PICKS_SESSION_KEY = "top_picks_today"
 @vary_on_headers("X-Explore-Page")
 def home(request):
     selected_boro = request.GET.get("boro", "").strip()
+    address = request.GET.get("address", "").strip()[:512]
+    address_error = ""
+    address_location = None
+    if address:
+        try:
+            match = locate_place(address)
+            if match:
+                address_location = (match["lat"], match["lng"])
+            else:
+                address_error = "We couldn't find that address in New York City."
+        except PlacesError:
+            address_error = "Address lookup is temporarily unavailable."
     borough_options = list(
         Restaurant.pool.exclude(boro="")
         .values_list("boro", flat=True)
@@ -912,9 +951,13 @@ def home(request):
     explore_only = request.headers.get("X-Explore-Page") == "1"
     top_picks = []
     seed = _ranking_seed(request, selected_boro)
+    if address_location is not None:
+        seed += f":{address_location}"
     saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
     if not explore_only or saved.get("seed") != seed:
-        picks = _top_picks(request, count=3, boro=selected_boro)
+        picks = _top_picks(
+            request, count=3, boro=selected_boro, location=address_location
+        )
         excluded_ids = [pick["place_id"] for pick in picks]
         request.session[TOP_PICKS_SESSION_KEY] = {
             "seed": seed,
@@ -925,7 +968,11 @@ def home(request):
     else:
         excluded_ids = saved.get("place_ids", [])
     restaurant_rows = restaurant_rows.exclude(place_id__in=excluded_ids)
-    restaurant_rows = _one_per_chain(restaurant_rows, excluded_ids)
+    order = RANK_ORDER
+    if address_location is not None:
+        restaurant_rows = _with_location_distance(restaurant_rows, address_location)
+        order = ("distance_squared", *RANK_ORDER)
+    restaurant_rows = _one_per_chain(restaurant_rows, excluded_ids, order)
     page_obj = Paginator(restaurant_rows, 16).get_page(request.GET.get("page"))
     restaurants = list(page_obj.object_list)
     liked = set()
@@ -962,6 +1009,8 @@ def home(request):
             "page_obj": page_obj,
             "borough_options": borough_options,
             "selected_boro": selected_boro,
+            "address": address,
+            "address_error": address_error,
             "top_picks": top_picks,
             "has_top_picks": bool(excluded_ids),
             "picks_date": _today(),

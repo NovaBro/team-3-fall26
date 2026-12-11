@@ -272,6 +272,10 @@
   }
 
   function rerankTopPicks() {
+    if (new URLSearchParams(window.location.search).get("address")) {
+      window.location.reload();
+      return;
+    }
     var url = window.TOP_PICKS_RERANK_URL;
     if (!url || !window.fetch) return;
     var boroSelect = document.getElementById("restaurant-boro");

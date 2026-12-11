@@ -451,6 +451,9 @@
 }
 .top-picks__icon { margin-right: 6px; }
 .top-picks__subtitle { margin: 0; font-size: 0.92rem; }
+.top-picks__address-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
+.top-picks__address-form.is-hidden { display: none; }
+.top-picks__address-error { margin: 6px 0; color: var(--danger, #b42318); font-size: .9rem; }
 
 .top-picks__grid {
   display: grid;

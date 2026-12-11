@@ -1245,3 +1245,164 @@ html[data-theme="dark"] body button.checkin-del-btn:hover { color: #e3a19f !impo
   .checkin-edit .checkin-field__label, .checkin-edit .checkin-scale { grid-column: 1; }
   .checkin-edit .checkin-edit__actions { grid-column: 1 !important; grid-row: auto !important; }
 }
+
+/* Keep the location on the heading baseline and the chevron beside its text. */
+.top-picks__location {
+  --location-accent: #647f9c;
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+}
+[data-theme="dark"] .top-picks__location { --location-accent: #a9bfd4; }
+.top-picks__location::after {
+  content: "";
+  position: absolute;
+  right: .14em;
+  top: 43%;
+  width: .23em;
+  height: .23em;
+  border: solid var(--location-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+#location-trigger, #restaurant-boro {
+  appearance: none;
+  field-sizing: content;
+  width: auto;
+  max-width: 100%;
+  padding: .08em .72em .08em 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: inherit !important;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+#location-trigger:hover, #restaurant-boro:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--location-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: .15em;
+}
+#location-trigger:focus-visible, #restaurant-boro:focus-visible {
+  outline: 2px solid var(--location-accent);
+  outline-offset: 3px;
+}
+#restaurant-boro option {
+  font: 400 1rem/1.4 Lexend, sans-serif;
+  letter-spacing: normal;
+  color: var(--ink);
+  background: var(--panel);
+}
+
+#location-trigger {
+  margin: 0;
+  box-shadow: none;
+  vertical-align: baseline;
+}
+#location-trigger[hidden], #restaurant-boro[hidden] { display: none; }
+#location-menu:not(:popover-open) { display: none; }
+#location-menu:empty { display: none; }
+
+#location-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: min(14rem, calc(100vw - 1rem));
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgb(20 35 50 / 14%);
+  font: 400 .95rem/1.4 Lexend, sans-serif;
+  letter-spacing: normal;
+}
+#location-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  box-shadow: none;
+}
+#location-menu button[aria-checked="true"] {
+  background: color-mix(in srgb, #647f9c 13%, var(--panel));
+  font-weight: 600;
+}
+#location-menu button[aria-checked="true"]::after {
+  content: "";
+  width: 5px;
+  height: 10px;
+  margin-inline: 10px 3px;
+  border: solid currentColor;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg);
+}
+#location-menu button:hover, #location-menu button:focus-visible {
+  background: color-mix(in srgb, #647f9c 20%, var(--panel));
+}
+#location-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#location-menu hr { margin: 5px 8px; border: 0; border-top: 1px solid var(--border); }
+
+/* Manual entry occupies the same inline slot as the selected borough. */
+.top-picks__location:has(#top-picks-address:not([hidden])) {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  width: 15rem;
+  border-bottom: 1px solid var(--location-accent);
+}
+#top-picks-address {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: .45rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 400 1rem/1.4 Lexend, sans-serif;
+}
+.top-picks__location:has(#top-picks-address:focus) {
+  box-shadow: 0 1px var(--location-accent);
+}
+#top-picks-address:focus { outline: none; }
+#top-picks-address[hidden] { display: none; }
+#top-picks-address:not([hidden]) ~ :is(#location-trigger, #restaurant-boro) {
+  flex: 0 0 2rem;
+  width: 2rem;
+  height: 2.25rem;
+  padding: 0 !important;
+  overflow: hidden;
+}
+#top-picks-address:not([hidden]) ~ #restaurant-boro { color: transparent !important; }
+.top-picks__title-form { max-width: 100%; }
+
+#top-picks-address-form .btn {
+  height: auto;
+  min-height: 30px;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 7px;
+  background: #465f79;
+  color: #fff;
+  font: 500 .8125rem/1.3 Lexend, sans-serif;
+  white-space: nowrap;
+}
+#top-picks-address-form .btn:focus-visible {
+  outline: 2px solid #647f9c;
+  outline-offset: 3px;
+}
