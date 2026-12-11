@@ -34,6 +34,30 @@ DIET_CHOICES = [("", "Any"), *((key, diet["label"]) for key, diet in DIETS.items
 # Filters only a live Google search can apply; ignored for saved restaurants.
 GOOGLE_ONLY_FIELDS = ("open_now",)
 
+SORT_DISTANCE = "distance"
+SORT_HEALTH = "health"
+SORT_RATING = "rating"
+SORT_PRICE = "price"
+SORT_CHOICES = [
+    (SORT_DISTANCE, "Distance"),
+    (SORT_HEALTH, "Health score"),
+    (SORT_RATING, "Rating"),
+    (SORT_PRICE, "Price"),
+]
+DIR_ASC = "asc"
+DIR_DESC = "desc"
+DIR_CHOICES = [
+    (DIR_ASC, "Low to high"),
+    (DIR_DESC, "High to low"),
+]
+# Default direction when the user picks a sort field (or omits dir).
+SORT_DEFAULT_DIR = {
+    SORT_DISTANCE: DIR_ASC,
+    SORT_HEALTH: DIR_DESC,
+    SORT_RATING: DIR_DESC,
+    SORT_PRICE: DIR_ASC,
+}
+
 
 class FindFoodForm(RestaurantFilterForm):
     """Every filter from the old Restaurants and Find restaurants tabs, plus
@@ -104,6 +128,16 @@ class FindFoodForm(RestaurantFilterForm):
         choices=[("", "Any"), ("40", "40+"), ("70", "70+"), ("85", "85+")],
         error_messages={"invalid_choice": "Choose a health score from the list."},
     )
+    sort = forms.ChoiceField(
+        required=False,
+        choices=SORT_CHOICES,
+        error_messages={"invalid_choice": "Choose a sort option from the list."},
+    )
+    dir = forms.ChoiceField(
+        required=False,
+        choices=DIR_CHOICES,
+        error_messages={"invalid_choice": "Choose ascending or descending."},
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -112,11 +146,25 @@ class FindFoodForm(RestaurantFilterForm):
         self.fields["diet"].choices = DIET_CHOICES
 
     def clean(self):
+        # ZIP doubles as a from-here origin when GPS is not set, so walking
+        # distance and Distance sort work without "Use my location".
+        location_from_zip = False
+        zipcode = self.cleaned_data.get("zip") or ""
+        if self.cleaned_data.get("lat") is None and zipcode:
+            from search.find_food import origin_for_zip
+
+            origin = origin_for_zip(zipcode)
+            if origin:
+                self.cleaned_data["lat"], self.cleaned_data["lng"] = origin
+                location_from_zip = True
         data = super().clean()
         data["types"] = data.get("types") or [
             value for value, _label in STORE_TYPE_CHOICES
         ]
         data["source"] = data.get("source") or SAVED
+        data["location_from_zip"] = bool(
+            location_from_zip and data.get("lat") is not None
+        )
         if data["source"] == SAVED:
             for name in GOOGLE_ONLY_FIELDS:
                 data[name] = self.fields[name].to_python(None)
@@ -128,6 +176,13 @@ class FindFoodForm(RestaurantFilterForm):
                     f"{DIETS[diet]['label']} is only available with saved "
                     "restaurants.",
                 )
+        sort = data.get("sort") or (
+            SORT_DISTANCE if data.get("lat") is not None else SORT_HEALTH
+        )
+        if sort == SORT_DISTANCE and data.get("lat") is None:
+            sort = SORT_HEALTH
+        data["sort"] = sort
+        data["dir"] = data.get("dir") or SORT_DEFAULT_DIR[sort]
         return data
 
     @property

@@ -132,7 +132,10 @@ class RestaurantFilterForm(forms.Form):
                 "Your location is incomplete. Click “Use my location” again."
             )
         if data.get("distance") and lat is None:
-            self.add_error("distance", "Click “Use my location” to filter by distance.")
+            self.add_error(
+                "distance",
+                "Enter a ZIP code or click “Use my location” to filter by distance.",
+            )
         return data
 
     @property

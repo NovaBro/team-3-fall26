@@ -10,9 +10,9 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from community.models import LocationLookup
+from community.models import HealthScore, LocationLookup
 from restaurants.places import PlacesError, locate_place
-from search.find_food import Chain, market_operates_on_day
+from search.find_food import Chain, market_operates_on_day, origin_for_zip, sort_items
 from search.models import FarmersMarket, HealthyStore
 from nycfood.test_utils import ALL_DATABASES, make_restaurant
 
@@ -252,6 +252,111 @@ class FindFoodPageTests(FindFoodData):
         google.assert_not_called()
         self.assertEqual(list(cheap), ["Joe's Pizza"])
         self.assertEqual(list(rated), ["Joe's Pizza"])
+
+    def test_sort_toolbar_is_above_the_list(self):
+        response = self.get({"types": "restaurant"})
+        self.assertContains(response, 'id="id_sort"')
+        self.assertContains(response, 'id="sp-dir-toggle"')
+        self.assertContains(response, "Health score")
+        body = response.content.decode()
+        self.assertLess(body.index("sp-toolbar"), body.index("results-list"))
+
+    def test_sort_by_rating_and_price(self):
+        make_restaurant(
+            "pricey",
+            "Pricey Steak",
+            boro="Brooklyn",
+            latitude=40.69,
+            longitude=-73.98,
+            price_level="PRICE_LEVEL_EXPENSIVE",
+            rating=4.1,
+        )
+        high = self.get(
+            {"types": "restaurant", "sort": "rating", "dir": "desc"}
+        ).context["items"]
+        self.assertEqual(
+            [item["name"] for item in high],
+            ["Joe's Pizza", "Pricey Steak", "Taco Town"],
+        )
+        cheap_first = [
+            item["name"]
+            for item in self.get(
+                {"types": "restaurant", "sort": "price", "dir": "asc"}
+            ).context["items"]
+        ]
+        # Joe's is $; Pricey is $$$; Taco has no price and sinks last.
+        self.assertEqual(cheap_first[0], "Joe's Pizza")
+        self.assertLess(cheap_first.index("Pricey Steak"), cheap_first.index("Taco Town"))
+
+    def test_sort_by_health_and_distance(self):
+        HealthScore.objects.create(place_id="1", score=0.9)
+        HealthScore.objects.create(place_id="2", score=0.4)
+        by_health = self.get(
+            {"types": "restaurant", "sort": "health", "dir": "desc"}
+        ).context["items"]
+        self.assertEqual(
+            [item["name"] for item in by_health],
+            ["Joe's Pizza", "Taco Town"],
+        )
+        near = self.get(
+            {
+                "types": "restaurant",
+                "sort": "distance",
+                "dir": "asc",
+                "lat": "40.695",
+                "lng": "-73.985",
+            }
+        ).context["items"]
+        self.assertEqual(near[0]["name"], "Joe's Pizza")
+        self.assertEqual(self.get().context["current_sort"], "health")
+        self.assertEqual(
+            self.get({"lat": "40.7", "lng": "-74"}).context["current_sort"],
+            "distance",
+        )
+
+    def test_sort_items_puts_missing_values_last(self):
+        rows = [
+            {"name": "A", "key": "a", "rating": None},
+            {"name": "B", "key": "b", "rating": 4.0},
+            {"name": "C", "key": "c", "rating": 5.0},
+        ]
+        names = [item["name"] for item in sort_items(rows, "rating", "desc")]
+        self.assertEqual(names, ["C", "B", "A"])
+
+    def test_zip_acts_as_from_here_location(self):
+        response = self.get({"zip": "11201", "types": "restaurant", "sort": "distance"})
+        self.assertTrue(response.context["location_from_zip"])
+        self.assertIsNotNone(response.context["location"])
+        self.assertEqual(response.context["current_sort"], "distance")
+        self.assertContains(response, "Using ZIP 11201 as your starting point")
+        joe = next(
+            item
+            for item in response.context["items"]
+            if item["name"] == "Joe's Pizza"
+        )
+        self.assertIsNotNone(joe["distance_mi"])
+        # GPS still wins over ZIP for the origin.
+        gps = self.get(
+            {
+                "zip": "11201",
+                "types": "restaurant",
+                "lat": "40.695",
+                "lng": "-73.985",
+            }
+        )
+        self.assertFalse(gps.context["location_from_zip"])
+
+    def test_origin_for_zip_uses_saved_places_then_zip3(self):
+        lat, lng = origin_for_zip("11201")
+        self.assertAlmostEqual(lat, 40.695, places=3)
+        self.assertAlmostEqual(lng, -73.985, places=3)
+        # No saved pins for 11298 → ZIP3 Brooklyn center (not the 11201 avg).
+        from search.find_food import ZIP3_CENTERS
+
+        self.assertEqual(origin_for_zip("11298"), ZIP3_CENTERS["112"])
+        self.assertEqual(origin_for_zip("112"), (40.695, -73.985))  # avg of 112*
+        self.assertIsNone(origin_for_zip("99999"))
+        self.assertIsNone(origin_for_zip("12"))
 
     def test_open_now_is_ignored_for_saved_restaurants(self):
         response = self.get({"open_now": "on", "types": "restaurant"})

@@ -68,6 +68,7 @@ from search.forms import (
     GROCERY,
     RESTAURANT,
     SAVED,
+    SORT_DEFAULT_DIR,
     STORE_TYPE_CHOICES,
     FindFoodForm,
 )
@@ -164,9 +165,22 @@ def index(request):
             data.get("min_health", "")
         ),
         "home_back_url": _search_home_back_url(request.GET),
+        "sort_default_dirs": SORT_DEFAULT_DIR,
+        "current_sort": data.get("sort")
+        or ("distance" if data.get("lat") or data.get("zip") else "health"),
+        "current_dir": data.get("dir")
+        or SORT_DEFAULT_DIR.get(
+            data.get("sort")
+            or ("distance" if data.get("lat") or data.get("zip") else "health"),
+            "desc",
+        ),
+        "location_from_zip": False,
     }
     if form.is_valid():
         context.update(_find_food(form))
+        context["current_sort"] = form.cleaned_data["sort"]
+        context["current_dir"] = form.cleaned_data["dir"]
+        context["location_from_zip"] = form.cleaned_data.get("location_from_zip", False)
         # 89: liked = favorite heart on the list rows.
         if request.user.is_authenticated:
             _liked = set(
@@ -193,7 +207,7 @@ def _find_food(form):
     markets = find_food.near(markets, lat, lng, radius_m)
     stores = find_food.near(stores, lat, lng, radius_m)
 
-    restaurants, rows = [], None
+    restaurants = []
     if RESTAURANT in types:
         if google:
             try:
@@ -201,54 +215,26 @@ def _find_food(form):
             except PlacesError as exc:
                 error = str(exc)
         else:
-            rows = find_food.restaurant_rows(data)
+            restaurants = [
+                find_food.restaurant_item(row)
+                for row in find_food.restaurant_rows(data)
+            ]
             if lat is not None:
-                # Saved restaurants carry coordinates, so sort them by distance.
-                restaurants = find_food.near(
-                    [find_food.restaurant_item(row) for row in rows],
-                    lat,
-                    lng,
-                    radius_m,
-                )
-                rows = None
-                # 66: health order: highest score first, even near you.
-                from community.models import HealthScore as _HS
-
-                _sc = dict(
-                    _HS.objects.filter(
-                        place_id__in=[r.get("place_id") for r in restaurants]
-                    ).values_list("place_id", "score")
-                )
-                restaurants.sort(key=lambda r: -(_sc.get(r.get("place_id")) or -1))
+                restaurants = find_food.near(restaurants, lat, lng, radius_m)
     if form.google_only_filters_ignored:
         notes.append("The open-now filter only applies to live Google results.")
 
-    if rows is not None:
-        chain = find_food.Chain(
-            (rows, find_food.restaurant_item),
-            (markets, _same),
-            (stores, _same),
-        )
-    else:
-        chain = find_food.Chain((restaurants, _same), (markets, _same), (stores, _same))
-    page_obj = Paginator(chain, PAGE_SIZE).get_page(form.data.get("page"))
+    combined = restaurants + markets + stores
+    find_food.set_distances(combined, lat, lng)
+    find_food.attach_health_scores(combined)
+    combined = find_food.sort_items(combined, data["sort"], data["dir"])
+
+    page_obj = Paginator(combined, PAGE_SIZE).get_page(form.data.get("page"))
     items = list(page_obj.object_list)
     resolve(items, fetch=True)
-    find_food.set_distances(items, lat, lng)
-    # 49: MiniLM health score (0-100) for restaurants already scored.
+    # 72: goal tags (same names and bars as Top picks; stored scores only).
     ids = [i["place_id"] for i in items if i.get("place_id")]
     if ids:
-        from community.models import HealthScore
-
-        scores = dict(
-            HealthScore.objects.filter(place_id__in=ids).values_list(
-                "place_id", "score"
-            )
-        )
-        for i in items:
-            score = scores.get(i.get("place_id"))
-            i["health"] = round(score * 100) if score is not None else None
-        # 72: goal tags (same names and bars as Top picks; stored scores only).
         from search.recommend import GOAL_TAG_MIN, GOAL_TAG_MIN_BY_GOAL, GOAL_TAGS
 
         goal_rows = dict(
@@ -269,23 +255,17 @@ def _find_food(form):
             i["tags"] = [label for _v, label in fits[:2]]
 
     on_map = {}
-    restaurants_on_map = (
-        [find_food.restaurant_item(row) for row in rows]
-        if rows is not None
-        else restaurants
-    )
-    for item in [*items, *restaurants_on_map, *markets, *stores]:
+    for item in combined:
         if item["lat"] is not None:
             on_map.setdefault(item["key"], find_food.map_point(item))
 
-    restaurant_count = chain.lengths()[0]
     return {
         "page_obj": page_obj,
         "items": items,
         "map_points": list(on_map.values()),
         "result_points": [find_food.map_point(item) for item in items],
         "counts": {
-            RESTAURANT: restaurant_count if RESTAURANT in types else None,
+            RESTAURANT: len(restaurants) if RESTAURANT in types else None,
             FARMERS_MARKET: len(markets) if FARMERS_MARKET in types else None,
             GROCERY: len(stores) if GROCERY in types else None,
         },
@@ -293,13 +273,10 @@ def _find_food(form):
         "error": error,
         "notes": notes,
         "location": {"lat": lat, "lng": lng} if lat is not None else None,
+        "location_from_zip": bool(data.get("location_from_zip")),
         "avoiding_allergens": bool(data["avoid"]) and RESTAURANT in types,
         "allergy_options": ALLERGY_CHOICES,
     }
-
-
-def _same(item):
-    return item
 
 
 def _redirect_to_index(request, **defaults):
