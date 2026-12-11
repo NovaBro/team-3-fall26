@@ -891,11 +891,6 @@ def _explore_rows(request=None, boro=""):
 
 
 def _one_per_chain(rows, shown_ids=(), order=RANK_ORDER):
-    """Explore more lists a chain once, at its best-ranked branch (#183).
-
-    Branches of a chain already shown in Top picks are left out too, so a name
-    appears at most once on the Home page. The same ordering selects the branch and orders the list.
-    """
     shown_names = {
         name.casefold()
         for name in Restaurant.objects.filter(place_id__in=list(shown_ids))
