@@ -438,7 +438,9 @@ def _mood_boost_cuisines(mood_check_in):
     return set()
 
 
-def _build_candidate_pool(profile, prefs=None, seed="", boro="", mood_check_in=None, location=None):
+def _build_candidate_pool(
+    profile, prefs=None, seed="", boro="", mood_check_in=None, location=None
+):
     """Top picks candidates: the first POOL_SIZE places for a meal (rated
     PICK_MIN_RATING or better, or not rated yet) in the viewer's ranking, the
     same list Explore more shows, plus
@@ -604,7 +606,9 @@ def _top_picks(request, count=3, boro="", location=None):
     prefs = _feedback_prefs(request)
     mood_check_in = _mood_check_in_for(request)
     user_id = request.user.pk if request.user.is_authenticated else None
-    user_coords = location or (user_latlng(request.user) if user_id is not None else None)
+    user_coords = location or (
+        user_latlng(request.user) if user_id is not None else None
+    )
     user_lat = user_coords[0] if user_coords else None
     user_lng = user_coords[1] if user_coords else None
     hidden = prefs.hidden if prefs is not None else set()
@@ -905,13 +909,17 @@ def _one_per_chain(rows, shown_ids=(), order=RANK_ORDER):
         rows = rows.exclude(same_name)
     # A nameless row is its own "chain", so such rows are never merged.
     chain = Coalesce(NullIf(Lower(Trim("name")), Value("")), "place_id")
-    return rows.annotate(
-        branch_number=Window(
-            RowNumber(),
-            partition_by=chain,
-            order_by=order,
+    return (
+        rows.annotate(
+            branch_number=Window(
+                RowNumber(),
+                partition_by=chain,
+                order_by=order,
+            )
         )
-    ).filter(branch_number=1).order_by(*order)
+        .filter(branch_number=1)
+        .order_by(*order)
+    )
 
 
 TOP_PICKS_SESSION_KEY = "top_picks_today"
@@ -952,7 +960,9 @@ def home(request):
         seed += f":{address_location}"
     saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
     if not explore_only or saved.get("seed") != seed:
-        picks = _top_picks(request, count=3, boro=selected_boro, location=address_location)
+        picks = _top_picks(
+            request, count=3, boro=selected_boro, location=address_location
+        )
         excluded_ids = [pick["place_id"] for pick in picks]
         request.session[TOP_PICKS_SESSION_KEY] = {
             "seed": seed,
