@@ -7,6 +7,32 @@
   document.documentElement.style.setProperty("--sp-top", `${top}px`);
 })();
 
+// Results list sort: changing the field resets direction to that field's
+// default; the arrow toggles ascending / descending.
+(() => {
+  const form = document.getElementById("filter-form");
+  const sort = document.getElementById("id_sort");
+  const dir = document.getElementById("id_dir");
+  const toggle = document.getElementById("sp-dir-toggle");
+  if (!form || !sort || !dir || !toggle) return;
+  const defaults = (() => {
+    const el = document.getElementById("sort-default-dirs");
+    try { return el ? JSON.parse(el.textContent) : {}; } catch (e) { return {}; }
+  })();
+  function submit() {
+    if (form.requestSubmit) form.requestSubmit();
+    else form.submit();
+  }
+  sort.addEventListener("change", () => {
+    dir.value = defaults[sort.value] || "asc";
+    submit();
+  });
+  toggle.addEventListener("click", () => {
+    dir.value = dir.value === "asc" ? "desc" : "asc";
+    submit();
+  });
+})();
+
 // Search page: filter chips live over the map, outside the <form>, so link
 // their controls to the form with the `form` attribute. Then: one chip open
 // at a time, show chosen values on the chip, hide chips for unchecked types,

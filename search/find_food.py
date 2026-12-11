@@ -7,7 +7,7 @@ are the community pin identity, so reviews, ratings and photos keep working.
 
 import re
 
-from django.db.models import Max, Q
+from django.db.models import Avg, Max, Q
 from django.urls import reverse
 from urllib.parse import urlencode
 
@@ -28,10 +28,64 @@ from restaurants.places import (
     distance_m,
     get_restaurants,
 )
-from search.forms import MARKET_DAYS
+from search.forms import (
+    DIR_DESC,
+    MARKET_DAYS,
+    SORT_DISTANCE,
+    SORT_HEALTH,
+    SORT_PRICE,
+    SORT_RATING,
+)
 from search.models import FarmersMarket, HealthyStore
 
 HEALTH_THRESHOLDS = (40, 70, 85)
+# "$" < "$$" < … ; unknown / blank prices sort last.
+_PRICE_RANK = {"Free": 0, "$": 1, "$$": 2, "$$$": 3, "$$$$": 4}
+# Approximate centers for NYC ZIP3 prefixes when the DB has no matching pins.
+ZIP3_CENTERS = {
+    "100": (40.7580, -73.9855),  # Midtown Manhattan
+    "101": (40.7540, -73.9760),
+    "102": (40.7128, -74.0130),  # Lower Manhattan
+    "103": (40.5795, -74.1502),  # Staten Island
+    "104": (40.8448, -73.8648),  # Bronx
+    "110": (40.7223, -73.7070),  # Queens / Nassau edge
+    "111": (40.7440, -73.9490),  # Long Island City
+    "112": (40.6782, -73.9442),  # Brooklyn
+    "113": (40.7420, -73.8250),  # Queens
+    "114": (40.7020, -73.8210),
+    "116": (40.5890, -73.8010),  # Rockaways
+}
+
+
+def origin_for_zip(zipcode):
+    """Lat/lng for a ZIP used as a “from here” point.
+
+    Prefers the average of saved places that match the ZIP prefix; falls back
+    to a borough-area ZIP3 center. Returns ``None`` when the ZIP is not NYC.
+    """
+    zipcode = (zipcode or "").strip()
+    if not zipcode.isdigit() or len(zipcode) < 3:
+        return None
+
+    restaurants = (
+        Restaurant.pool.exclude(latitude=None)
+        .exclude(longitude=None)
+        .filter(zipcode__startswith=zipcode)
+    )
+    row = restaurants.aggregate(lat=Avg("latitude"), lng=Avg("longitude"))
+    if row["lat"] is not None and row["lng"] is not None:
+        return float(row["lat"]), float(row["lng"])
+
+    stores = (
+        HealthyStore.pool.exclude(latitude=None)
+        .exclude(longitude=None)
+        .filter(zip_code__startswith=zipcode)
+    )
+    row = stores.aggregate(lat=Avg("latitude"), lng=Avg("longitude"))
+    if row["lat"] is not None and row["lng"] is not None:
+        return float(row["lat"]), float(row["lng"])
+
+    return ZIP3_CENTERS.get(zipcode[:3])
 
 
 def available_health_thresholds(selected=""):
@@ -514,6 +568,62 @@ def set_distances(items, lat, lng):
             item["distance_mi"] = (
                 distance_m(lat, lng, item["lat"], item["lng"]) / METERS_PER_MILE
             )
+
+
+def attach_health_scores(items):
+    """Set ``health`` (0–100) on restaurant items from stored MiniLM scores."""
+    ids = [i["place_id"] for i in items if i.get("place_id")]
+    if not ids:
+        for item in items:
+            item.setdefault("health", None)
+        return items
+    from community.models import HealthScore
+
+    scores = dict(
+        HealthScore.objects.filter(place_id__in=ids).values_list("place_id", "score")
+    )
+    for item in items:
+        score = scores.get(item.get("place_id"))
+        item["health"] = round(score * 100) if score is not None else None
+    return items
+
+
+def _sort_value(item, sort):
+    """Return ``(has_value, value)`` for the chosen sort field."""
+    if sort == SORT_DISTANCE:
+        value = item.get("distance_mi")
+        return value is not None, value if value is not None else 0
+    if sort == SORT_HEALTH:
+        value = item.get("health")
+        return value is not None, value if value is not None else 0
+    if sort == SORT_RATING:
+        value = item.get("rating")
+        return value is not None, value if value is not None else 0
+    if sort == SORT_PRICE:
+        label = item.get("price") or ""
+        if label in _PRICE_RANK:
+            return True, _PRICE_RANK[label]
+        return False, 0
+    return True, item.get("name") or ""
+
+
+def sort_items(items, sort, direction=DIR_DESC):
+    """Order Find food items; missing values always sink to the bottom."""
+    reverse = direction == DIR_DESC
+    present, missing = [], []
+    for item in items:
+        has_value, _value = _sort_value(item, sort)
+        (present if has_value else missing).append(item)
+
+    def key(item):
+        _has, value = _sort_value(item, sort)
+        return (value, (item.get("name") or "").casefold(), item.get("key") or "")
+
+    present.sort(key=key, reverse=reverse)
+    missing.sort(
+        key=lambda item: ((item.get("name") or "").casefold(), item.get("key") or "")
+    )
+    return present + missing
 
 
 def near(items, lat, lng, radius_m):

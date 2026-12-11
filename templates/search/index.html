@@ -6,7 +6,7 @@
 {% block extra_head %}
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
 <link rel="stylesheet" href="{% static 'restaurants/style.css' %}">
-<link rel="stylesheet" href="{% static 'search/search_page.css' %}?v=21">
+<link rel="stylesheet" href="{% static 'search/search_page.css' %}?v=22">
 {% endblock %}
 
 {% block content %}
@@ -47,6 +47,19 @@
       {% endif %}
     {% endif %}
 
+    <div class="sp-toolbar">
+      <span class="sp-muted">{% if total %}{{ total }} result{{ total|pluralize }}{% else %}Results{% endif %}</span>
+      <div class="sp-sort">
+        <label for="id_sort">Sort</label>
+        <select name="sort" id="id_sort" form="filter-form" aria-label="Sort results">
+          {% for value, label in form.fields.sort.choices %}
+            <option value="{{ value }}"{% if current_sort == value %} selected{% endif %}{% if value == "distance" and not location %} disabled{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <input type="hidden" name="dir" id="id_dir" form="filter-form" value="{{ current_dir }}">
+        <button type="button" class="sp-dir" id="sp-dir-toggle" aria-label="Reverse sort order" title="Reverse sort order">{% if current_dir == "asc" %}↑{% else %}↓{% endif %}</button>
+      </div>
+    </div>
     <div class="sp-list results-list">
       {% if not form.errors %}
         {% for item in items %}
@@ -82,17 +95,17 @@
 
   <section class="sp-map" aria-label="Map">
     <div class="sp-chips" id="sp-chips">
-      <details class="sp-chip" data-label="{% if location %}Near me{% else %}Location{% endif %}">
-        <summary>{% if location %}Near me{% else %}Location{% endif %}</summary>
+      <details class="sp-chip" data-label="{% if location_from_zip %}ZIP {{ form.zip.value }}{% elif location %}Near me{% else %}Location{% endif %}">
+        <summary>{% if location_from_zip %}ZIP {{ form.zip.value }}{% elif location %}Near me{% else %}Location{% endif %}</summary>
         <div class="sp-pop">
           <div class="sp-pop-actions">
             <button type="button" class="sp-btn" id="use-location">Use my location</button>
-            {% if location %}<button type="button" class="sp-btn sp-btn--quiet" id="clear-location">Clear</button>{% endif %}
+            {% if location %}<button type="button" class="sp-btn sp-btn--quiet" id="clear-location"{% if location_from_zip %} data-clear-zip="1"{% endif %}>Clear</button>{% endif %}
           </div>
           <label>Walking distance {{ form.distance }}</label>
           <label>ZIP code {{ form.zip }}</label>
           <button type="submit" form="filter-form" class="sp-btn">Apply</button>
-          <p class="sp-muted" id="loc-status" role="status">{% if location %}Using your location. Results are sorted by distance.{% endif %}</p>
+          <p class="sp-muted" id="loc-status" role="status">{% if location_from_zip %}Using ZIP {{ form.zip.value }} as your starting point for distance.{% elif location %}Using your location to filter by walking distance.{% endif %}</p>
         </div>
       </details>
       <details class="sp-chip sp-chip2" id="restaurant-filters" data-for-type="restaurant" data-kind="cuisine" data-label="Cuisine">
@@ -168,8 +181,9 @@
 
 {% block scripts %}
 <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
-<script src="{% static 'search/search_page.js' %}?v=20"></script>
-<script src="{% static 'search/combined_map.js' %}?v=221" defer></script>
+{{ sort_default_dirs|json_script:"sort-default-dirs" }}
+<script src="{% static 'search/search_page.js' %}?v=21"></script>
+<script src="{% static 'search/combined_map.js' %}?v=222" defer></script>
 
 
 <script>

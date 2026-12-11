@@ -1516,10 +1516,14 @@
         }
       );
     });
-    document.getElementById("clear-location")?.addEventListener("click", () => {
+    document.getElementById("clear-location")?.addEventListener("click", (event) => {
       form.elements.lat.value = "";
       form.elements.lng.value = "";
       form.elements.distance.value = "";
+      // ZIP-derived “from here” needs the ZIP cleared too, or it comes back.
+      if (event.currentTarget.dataset.clearZip && form.elements.zip) {
+        form.elements.zip.value = "";
+      }
       form.submit();
     });
   }
