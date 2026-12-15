@@ -20,6 +20,8 @@ class NycPlacesTests(SimpleTestCase):
 
 
 class OriginForPlaceTests(TestCase):
+    databases = {"default", "community", "users"}
+
     def test_listed_place_skips_google(self):
         with mock.patch("restaurants.places.locate_place") as locate:
             origin, error = origin_for_place("Washington Square Park")
@@ -41,6 +43,8 @@ class OriginForPlaceTests(TestCase):
 
 
 class OriginForPlaceGoogleTests(TestCase):
+    databases = {"default", "community", "users"}
+
     def setUp(self):
         from django.core.cache import cache
 
@@ -96,6 +100,8 @@ class SortMenuTests(SimpleTestCase):
 
 
 class PlaceSearchPageTests(TestCase):
+    databases = {"default", "community", "users"}
+
     def test_place_name_sets_the_location_label(self):
         response = self.client.get(
             "/search/", {"zip": "Washington Square Park", "distance": "1"}
