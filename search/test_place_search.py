@@ -38,3 +38,75 @@ class OriginForPlaceTests(TestCase):
         response = self.client.get(reverse("search:place_suggest"), {"q": "union"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["items"][0]["name"], "Union Square")
+
+
+class OriginForPlaceGoogleTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_google_match_in_nyc_is_cached(self):
+        match = {"lat": 40.7411, "lng": -73.9897, "address": "Flatiron, New York, NY"}
+        with mock.patch(
+            "restaurants.places.locate_place", return_value=match
+        ) as locate:
+            first = origin_for_place("Some Bakery on 5th")
+            second = origin_for_place("some bakery on 5th")
+        self.assertEqual(first, ((40.7411, -73.9897), None))
+        self.assertEqual(second, first)
+        locate.assert_called_once()
+
+    def test_google_no_match(self):
+        with mock.patch("restaurants.places.locate_place", return_value=None):
+            origin, error = origin_for_place("Nowhere Place")
+        self.assertIsNone(origin)
+        self.assertIn("couldn't find that place", error)
+
+    def test_google_unavailable(self):
+        from restaurants.places import PlacesError
+
+        with mock.patch(
+            "restaurants.places.locate_place", side_effect=PlacesError("down")
+        ):
+            origin, error = origin_for_place("Somewhere Else")
+        self.assertIsNone(origin)
+        self.assertIn("Try a ZIP code", error)
+
+    def test_unknown_zip(self):
+        origin, error = origin_for_place("99999")
+        self.assertIsNone(origin)
+        self.assertIn("ZIP code", error)
+
+
+class SortMenuTests(SimpleTestCase):
+    def test_marks_the_chosen_line(self):
+        from search.views import _sort_menu
+
+        menu = _sort_menu("price", "desc")
+        self.assertEqual(menu["label"], "Price: high to low")
+        self.assertEqual(sum(item["on"] for item in menu["items"]), 1)
+
+    def test_unknown_order_falls_back_to_the_field(self):
+        from search.views import _sort_menu
+
+        menu = _sort_menu("distance", "desc")
+        self.assertEqual(menu["label"], "Distance: nearest first")
+        self.assertFalse(any(item["on"] for item in menu["items"]))
+
+
+class PlaceSearchPageTests(TestCase):
+    def test_place_name_sets_the_location_label(self):
+        response = self.client.get(
+            "/search/", {"zip": "Washington Square Park", "distance": "1"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Near Washington Square Park")
+
+    def test_unknown_place_shows_one_error(self):
+        with mock.patch("restaurants.places.locate_place", return_value=None):
+            response = self.client.get(
+                "/search/", {"zip": "Nowhere Place", "distance": "1"}
+            )
+        self.assertContains(response, "find that place in New York City")
+        self.assertNotContains(response, "to filter by distance")
