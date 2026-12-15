@@ -134,7 +134,8 @@ class RestaurantFilterForm(forms.Form):
         if data.get("distance") and lat is None:
             self.add_error(
                 "distance",
-                "Enter a ZIP code or click “Use my location” to filter by distance.",
+                "Enter a place or ZIP code, or use your location, "
+                "to filter by distance.",
             )
         return data
 

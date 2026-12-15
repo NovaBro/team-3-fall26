@@ -1325,6 +1325,51 @@
         }));
       } catch (e) { /* ignore */ }
     });
+    // The list follows the map: only places inside the map view stay listed.
+    const listCards = () => Array.from(document.querySelectorAll(".result[data-key]"));
+    function filterListToMap() {
+      const cards = listCards();
+      if (!cards.length || !state.map) return;
+      const view = state.map.getBounds();
+      let shown = 0;
+      cards.forEach((card) => {
+        const point = pointByKey(card.dataset.key);
+        const inside = !point || point.lat == null || point.lng == null || view.contains([point.lng, point.lat]);
+        card.hidden = !inside;
+        if (inside) shown += 1;
+      });
+      const all = shown === cards.length;
+      const count = document.getElementById("sp-count");
+      const inview = document.getElementById("sp-inview");
+      if (count) count.hidden = !all;
+      if (inview) {
+        inview.hidden = all;
+        inview.querySelector("b").textContent = String(shown);
+      }
+      let empty = document.getElementById("sp-inview-empty");
+      if (!shown) {
+        if (!empty) {
+          empty = document.createElement("p");
+          empty.id = "sp-inview-empty";
+          empty.className = "sp-empty";
+          empty.textContent = "No places in this part of the map. Move the map or press Show all.";
+          cards[0].parentNode.insertBefore(empty, cards[0]);
+        }
+        empty.hidden = false;
+      } else if (empty) {
+        empty.hidden = true;
+      }
+    }
+    state.map.on("moveend", filterListToMap);
+    state.map.once("idle", filterListToMap);
+    document.getElementById("sp-show-all")?.addEventListener("click", () => {
+      const bounds = new maplibregl.LngLatBounds();
+      listCards().forEach((card) => {
+        const point = pointByKey(card.dataset.key);
+        if (point && point.lat != null && point.lng != null) bounds.extend([point.lng, point.lat]);
+      });
+      if (!bounds.isEmpty()) state.map.fitBounds(bounds, { padding: 48, maxZoom: 15 });
+    });
     state.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
     // 55: "my location" under the zoom buttons; uses the page's own location button.
     state.map.addControl({
@@ -1509,6 +1554,8 @@
         (pos) => {
           form.elements.lat.value = pos.coords.latitude;
           form.elements.lng.value = pos.coords.longitude;
+          // GPS replaces a typed place, so the chip reads "Near me".
+          if (form.elements.zip) form.elements.zip.value = "";
           form.submit();
         },
         () => {

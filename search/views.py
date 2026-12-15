@@ -141,6 +141,26 @@ def _load_top_picks_pool(user_id, boro, seed):
     return cache.get(_top_picks_pool_cache_key(user_id, boro, seed))
 
 
+def _sort_menu(current_sort, current_dir):
+    """Options for the Search "Sort by" menu, with the chosen one marked."""
+    from search.forms import SORT_MENU
+
+    menu = [
+        {
+            "sort": sort,
+            "dir": direction,
+            "label": label,
+            "on": sort == current_sort and direction == current_dir,
+        }
+        for sort, direction, label in SORT_MENU
+    ]
+    chosen = next((item for item in menu if item["on"]), None)
+    if chosen is None:
+        # e.g. distance far-first from an old link: name the field only.
+        chosen = next((item for item in menu if item["sort"] == current_sort), menu[0])
+    return {"items": menu, "label": chosen["label"]}
+
+
 def index(request):
     """Find food: farmers markets, grocery stores and restaurants on one map."""
     data = request.GET.copy()
@@ -176,12 +196,17 @@ def index(request):
             "desc",
         ),
         "location_from_zip": False,
+        "location_label": "",
     }
     if form.is_valid():
         context.update(_find_food(form))
         context["current_sort"] = form.cleaned_data["sort"]
         context["current_dir"] = form.cleaned_data["dir"]
         context["location_from_zip"] = form.cleaned_data.get("location_from_zip", False)
+        context["location_label"] = form.cleaned_data.get("location_label", "")
+        context["sort_menu"] = _sort_menu(
+            context["current_sort"], context["current_dir"]
+        )
         # 89: liked = favorite heart on the list rows.
         if request.user.is_authenticated:
             _liked = set(
@@ -1644,6 +1669,15 @@ def market_calendar(request):
         )
     repeat = request.GET.get("repeat") == "1"
     return redirect(event_url(market, session, arrive, leave, repeat))
+
+
+def place_suggest(request):
+    """Up to 5 NYC places for the Location field. Local list only, no Google."""
+    from django.http import JsonResponse
+
+    from search.nyc_places import suggest_places
+
+    return JsonResponse({"items": suggest_places(request.GET.get("q", "")[:60])})
 
 
 def search_suggest(request):

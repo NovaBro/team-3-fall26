@@ -242,8 +242,8 @@ class FindFoodPageTests(FindFoodData):
         self.assertNotIn("Joe's Pizza", names)  # about 3 miles away
         near_joe = {"lat": "40.695", "lng": "-73.985", "distance": "1"}
         self.assertIn("Joe's Pizza", self.items({**near_joe, "types": "restaurant"}))
-        self.assertContains(response, "Using your location")
-        self.assertContains(response, 'id="clear-location"')
+        self.assertContains(response, "<summary>Near me</summary>")
+        self.assertContains(response, 'data-has-location="1"')
 
     def test_price_and_rating_filter_saved_restaurants(self):
         with patch("search.find_food.get_restaurants") as google:
@@ -256,8 +256,9 @@ class FindFoodPageTests(FindFoodData):
     def test_sort_toolbar_is_above_the_list(self):
         response = self.get({"types": "restaurant"})
         self.assertContains(response, 'id="id_sort"')
-        self.assertContains(response, 'id="sp-dir-toggle"')
-        self.assertContains(response, "Health score")
+        self.assertContains(response, 'id="sp-sort"')
+        self.assertContains(response, "Sort by health score: high to low")
+        self.assertContains(response, 'data-sort="price" data-dir="desc"')
         body = response.content.decode()
         self.assertLess(body.index("sp-toolbar"), body.index("results-list"))
 
@@ -330,7 +331,7 @@ class FindFoodPageTests(FindFoodData):
         self.assertTrue(response.context["location_from_zip"])
         self.assertIsNotNone(response.context["location"])
         self.assertEqual(response.context["current_sort"], "distance")
-        self.assertContains(response, "Using ZIP 11201 as your starting point")
+        self.assertContains(response, "ZIP 11201")
         joe = next(
             item for item in response.context["items"] if item["name"] == "Joe's Pizza"
         )
@@ -364,9 +365,9 @@ class FindFoodPageTests(FindFoodData):
         self.assertEqual(len(response.context["items"]), 2)
 
     def test_invalid_filter_shows_error(self):
-        response = self.get({"zip": "abc"})
+        response = self.get({"zip": "99999"})
         self.assertContains(response, "Please fix these filters")
-        self.assertContains(response, "Enter up to 5 digits")
+        self.assertContains(response, "find that ZIP code in New York City")
         self.assertEqual(response.context["items"], [])
 
     def test_kosher_needs_saved_restaurants(self):
