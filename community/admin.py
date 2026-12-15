@@ -3,6 +3,7 @@ from django.contrib import admin
 from community.models import (
     CommunitySubject,
     ContentReport,
+    MenuScrape,
     PlaceEnrichment,
     PlaceReview,
     Restaurant,
@@ -29,6 +30,20 @@ class RestaurantAdmin(admin.ModelAdmin):
 class ContentReportAdmin(admin.ModelAdmin):
     list_display = ("id", "reason", "status", "comment", "photo", "created_at")
     list_filter = ("status", "reason")
+
+
+@admin.register(MenuScrape)
+class MenuScrapeAdmin(admin.ModelAdmin):
+    list_display = (
+        "place_id",
+        "status",
+        "meal_count",
+        "median_calories",
+        "website_uri",
+        "computed_at",
+    )
+    list_filter = ("status",)
+    search_fields = ("place_id", "website_uri", "raw_notes")
 
 
 admin.site.register([PlaceReview, CommunitySubject, UserRating, UserComment, UserPhoto])

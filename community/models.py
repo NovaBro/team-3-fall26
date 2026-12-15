@@ -493,6 +493,44 @@ class MenuEstimate(models.Model):
         return f"{self.place_id} ({len(self.items)} items)"
 
 
+class MenuScrape(models.Model):
+    """Menu items scraped from a restaurant's own website (offline spike).
+
+    Filled by ``python manage.py scrape_menus`` from ``PlaceEnrichment.website_uri``
+    (see search/menu_scrape.py). Not wired into ranking or the Menu box yet.
+    """
+
+    OK = "ok"
+    NO_WEBSITE = "no_website"
+    ROBOTS_BLOCKED = "robots_blocked"
+    NO_MENU_PAGE = "no_menu_page"
+    EXTRACT_FAILED = "extract_failed"
+    EMPTY = "empty"
+    STATUS_CHOICES = [
+        (OK, "OK"),
+        (NO_WEBSITE, "No website"),
+        (ROBOTS_BLOCKED, "Robots blocked"),
+        (NO_MENU_PAGE, "No menu page"),
+        (EXTRACT_FAILED, "Extract failed"),
+        (EMPTY, "Empty"),
+    ]
+
+    place_id = models.CharField(max_length=255, unique=True)
+    # [{"name", "description", "kind": main|side|drink|dessert, "calories"}]
+    items = models.JSONField(default=list)
+    median_calories = models.FloatField(null=True, blank=True)
+    meal_count = models.PositiveIntegerField(default=0)
+    website_uri = models.CharField(max_length=512, blank=True)
+    source_urls = models.JSONField(default=list, blank=True)
+    status = models.CharField(max_length=32, choices=STATUS_CHOICES, default=EMPTY)
+    model_name = models.CharField(max_length=128, blank=True)
+    raw_notes = models.CharField(max_length=512, blank=True)
+    computed_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.place_id} {self.status} ({len(self.items)} items)"
+
+
 class DietLabel(models.Model):
     """Which diets a restaurant serves well, judged by Gemini.
 
