@@ -13,8 +13,7 @@
   const form = document.getElementById("filter-form");
   const sort = document.getElementById("id_sort");
   const dir = document.getElementById("id_dir");
-  const toggle = document.getElementById("sp-dir-toggle");
-  if (!form || !sort || !dir || !toggle) return;
+  if (!form || !sort || !dir) return;
   const defaults = (() => {
     const el = document.getElementById("sort-default-dirs");
     try { return el ? JSON.parse(el.textContent) : {}; } catch (e) { return {}; }
@@ -27,10 +26,20 @@
     dir.value = defaults[sort.value] || "asc";
     submit();
   });
-  toggle.addEventListener("click", () => {
-    dir.value = dir.value === "asc" ? "desc" : "asc";
-    submit();
-  });
+  // "Sort by" menu: each line sets both the field and the order.
+  const menu = document.getElementById("sp-sort");
+  if (menu) {
+    menu.querySelectorAll("[data-sort]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.disabled || btn.classList.contains("is-on")) { menu.open = false; return; }
+        sort.value = btn.dataset.sort;
+        dir.value = btn.dataset.dir;
+        submit();
+      });
+    });
+    document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.open = false; });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && menu.open) { menu.open = false; menu.querySelector("summary").focus(); } });
+  }
 })();
 
 // Search page: filter chips live over the map, outside the <form>, so link
@@ -57,13 +66,32 @@
       if (s.value) parts.push(s.options[s.selectedIndex].text);
     });
     const zip = chip.querySelector('input[name="zip"]');
-    if (zip && zip.value) parts.push(zip.value);
+    if (zip && zip.value && !chip.dataset.place) parts.push(zip.value);
+    const walk = chip.querySelector(".sp-walk input:checked");
+    if (walk && walk.value) parts.push(walk.nextElementSibling.textContent.trim() + " min walk");
     const ticks = chip.querySelectorAll('input[type="checkbox"]:checked').length;
     if (ticks) parts.push(`${ticks} selected`);
     if (chip.querySelector('input[name="source"][value="google"]:checked')) parts.unshift("Live Google");
     const label = chip.dataset.label || "";
     chip.querySelector("summary").textContent = parts.length ? `${label} · ${parts.join(", ")}` : label;
     chip.classList.toggle("is-active", parts.length > 0 || label === "Near me");
+    // Location chip: an x clears the place, GPS and distance at once.
+    if (chip.dataset.hasLocation) {
+      const x = document.createElement("span");
+      x.className = "sp-x";
+      x.setAttribute("role", "button");
+      x.setAttribute("aria-label", "Clear location");
+      x.textContent = "×";
+      x.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ["lat", "lng", "zip"].forEach((name) => { if (form.elements[name]) form.elements[name].value = ""; });
+        const any = chip.querySelector('.sp-walk input[value=""]');
+        if (any) any.checked = true;
+        submit();
+      });
+      chip.querySelector("summary").append(" ", x);
+    }
   }
 
   function syncTypes() {
@@ -90,7 +118,14 @@
   syncTypes();
 
   // Selects and radios apply at once; checkboxes and ZIP wait for Enter or close.
-  bar.querySelectorAll("select, input[type=radio]").forEach((el) => el.addEventListener("change", submit));
+  // The Location chip waits for Apply, so a distance can be picked before the place.
+  bar.querySelectorAll("select, input[type=radio]").forEach((el) => {
+    if (el.closest("[data-apply]")) {
+      el.addEventListener("change", () => chips.forEach(summarize));
+      return;
+    }
+    el.addEventListener("change", submit);
+  });
   bar.querySelectorAll('input[type="checkbox"], input[name="zip"]').forEach((el) => {
     el.addEventListener("change", () => { chips.forEach(summarize); syncTypes(); });
   });
