@@ -10,6 +10,7 @@ urlpatterns = [
     path("rerank/", views.rerank_top_picks, name="rerank_top_picks"),
     path("location/", views.save_location, name="save_location"),
     path("search/", views.index, name="index"),
+    path("search/diet-options/", views.diet_options, name="diet_options"),
     path("search/panel/", views.place_panel, name="place_panel"),
     path("search/market-calendar/", views.market_calendar, name="market_calendar"),
     path(

@@ -377,6 +377,8 @@ body:has(.sp) { overflow: hidden; }
 .sp-pill span { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--sp-line); border-radius: 999px; font-size: 13px; }
 .sp-pill:hover span { background: var(--sp-hover); }
 .sp-pill:has(input:checked) span { background: #e6f1fb; border-color: #85b7eb; color: #0c447c; font-weight: 600; }
+.sp-pill.is-unavailable { pointer-events: none; cursor: not-allowed; }
+.sp-pill.is-unavailable span { opacity: 0.45; background: transparent; color: var(--sp-muted, #6b7280); border-color: var(--sp-line); font-weight: 400; }
 .sp-switch { justify-content: space-between; align-items: center; gap: 24px; padding: 4px 0; font-size: 14px; }
 .sp-switch i { position: relative; width: 32px; height: 19px; border-radius: 999px; background: #c9ccd1; transition: background .15s; flex: none; }
 .sp-switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: left .15s; }

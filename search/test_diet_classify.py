@@ -14,7 +14,7 @@ from community.keys import GOOGLE
 from community.models import DietLabel, MenuEstimate, PlaceEnrichment, PlaceReview
 from nycfood.test_utils import ALL_DATABASES, make_restaurant
 from search import diet_classify as dc
-from search.find_food import restaurant_rows
+from search.find_food import available_diets, restaurant_rows
 from search.forms import FindFoodForm
 from search.menustat import clear_menustat_cache
 from search.models import MenuItem
@@ -60,7 +60,9 @@ class ParseAndCleanTests(SimpleTestCase):
 
     def test_model_tag_carries_prompt_version(self):
         tag = dc.model_tag(MODEL)
+        self.assertTrue(tag.endswith("|diet-v2"))
         self.assertTrue(dc.is_current(tag))
+        self.assertFalse(dc.is_current(f"{MODEL}|diet-v1"))
         self.assertFalse(dc.is_current(f"{MODEL}|diet-v0"))
         self.assertFalse(dc.is_current(""))
 
@@ -68,6 +70,7 @@ class ParseAndCleanTests(SimpleTestCase):
         prompt = dc.build_prompt([{"id": "1", "menu_source": "estimate"}])
         for key in dc.DIET_KEYS:
             self.assertIn(key, prompt)
+        self.assertIn("suitable main-dish options", prompt)
         self.assertNotIn("menu_source", prompt.splitlines()[-1])
 
 
@@ -186,10 +189,10 @@ class DietFilterTests(TestCase):
         make_restaurant("1", "Pasta Verde", cuisine="Italian")
         make_restaurant("2", "Meat Palace", cuisine="Italian")
         make_restaurant("3", "Green Leaf", cuisine="Vegan")
-        make_restaurant("4", "Old Label Grill", cuisine="Italian")
+        make_restaurant("4", "Old Label Grill", cuisine="American")
         label("1", vegetarian=True)
         label("2")
-        label("4", tag=f"{MODEL}|diet-v0", vegetarian=True)
+        label("4", tag=f"{MODEL}|diet-v1", vegetarian=True)
 
     def names(self, **data):
         return sorted(row["name"] for row in restaurant_rows(data))
@@ -199,9 +202,19 @@ class DietFilterTests(TestCase):
             self.names(cuisine=["Italian"], diet="vegetarian"), ["Pasta Verde"]
         )
 
+    def test_older_prompt_labels_still_match_in_search(self):
+        """A prompt bump must not empty Search until classify_diets rewrites rows."""
+        self.assertEqual(
+            self.names(cuisine=["American"], diet="vegetarian"),
+            ["Old Label Grill"],
+        )
+
     def test_unlabeled_restaurants_fall_back_to_cuisine(self):
         self.assertEqual(self.names(diet="vegan"), ["Green Leaf"])
-        self.assertEqual(self.names(diet="vegetarian"), ["Green Leaf", "Pasta Verde"])
+        self.assertEqual(
+            self.names(diet="vegetarian"),
+            ["Green Leaf", "Old Label Grill", "Pasta Verde"],
+        )
 
     def test_label_overrides_fallback_cuisine(self):
         label("3", vegan=False)
@@ -219,6 +232,30 @@ class DietFilterTests(TestCase):
     def test_search_page_offers_halal_pill(self):
         response = self.client.get(reverse("search:index"))
         self.assertContains(response, 'name="diet" value="halal"')
+
+    def test_available_diets_for_cuisine(self):
+        self.assertIn("vegetarian", available_diets(["Italian"]))
+        self.assertNotIn("halal", available_diets(["Italian"]))
+        self.assertIn("halal", available_diets(["Italian"], selected="halal"))
+        self.assertIn("vegetarian", available_diets(["American"]))
+
+    def test_diet_options_endpoint(self):
+        response = self.client.get(
+            reverse("search:diet_options"), {"cuisine": "Italian"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"available": available_diets(["Italian"])},
+        )
+
+    def test_search_page_greys_unavailable_diet_for_cuisine(self):
+        response = self.client.get(
+            reverse("search:index"), {"cuisine": "Italian", "types": "restaurant"}
+        )
+        self.assertContains(response, 'name="diet" value="vegetarian"')
+        self.assertContains(response, 'name="diet" value="halal" disabled', html=False)
+        self.assertContains(response, "is-unavailable")
 
 
 class PanelTests(TestCase):

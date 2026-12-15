@@ -43,6 +43,7 @@ from django.core.cache import cache
 from django.db.models import Max
 
 from search import health_ai
+from search.dish_diets import diets_for_dish
 from search.menustat import (
     MEAL_CATEGORIES,
     MIN_PROTEIN_G,
@@ -114,6 +115,7 @@ class Dish:
     goals: dict = field(default_factory=dict)
     rank: float = 0.0
     notes: list = field(default_factory=list)
+    diets: list = field(default_factory=list)  # [(key, label)] from dish_diets
     picked: bool = False  # highlighted in the menu list
     meal: bool = True  # may be picked (MenuStat: only qualifying meals)
 
@@ -408,7 +410,15 @@ def clean(dishes):
     for dish in dishes:
         name = " ".join(dish.name.split())
         dish = _split_extras(
-            Dish(**{**dish.__dict__, "name": name, "goals": {}, "notes": []})
+            Dish(
+                **{
+                    **dish.__dict__,
+                    "name": name,
+                    "goals": {},
+                    "notes": [],
+                    "diets": [],
+                }
+            )
         )
         if len(dish.name) < 3 or not _LETTERS.search(dish.name):
             continue
@@ -605,6 +615,8 @@ def build(name, place, profile, query, get_encoder=None, place_id=None):
     if not dishes:
         message = "Menu not available right now." if failed else "Menu not available."
         return Result(message=message)
+    for dish in dishes:
+        dish.diets = diets_for_dish(dish)
     result = Result(source=source, groups=group(dishes))
     try:
         _add_picks(result, dishes, profile, get_encoder)

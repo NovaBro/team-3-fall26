@@ -6,8 +6,9 @@ chains, else the Gemini-estimated menu (``community.MenuEstimate``), which the
 prompt marks as a guess. Answers are stored in ``community.DietLabel``; the web
 server only reads them.
 
-A diet is "yes" when the place has several suitable main dishes or says so;
-halal and kosher need an explicit mention, and are never a certification.
+A diet is "yes" when the menu or reviews show suitable main options for that
+diet (not only places that specialize in it). Halal and kosher need an
+explicit mention, and are never a certification.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from restaurants.diet_filters import DIETS
 from search.ai_scores import menu_texts
 from search.menu_estimate import RateLimited, gemini_generate  # noqa: F401
 
-PROMPT_VERSION = "v1"  # bump when the prompt changes; older labels are redone
+PROMPT_VERSION = "v2"  # bump when the prompt changes; older labels are redone
 DIET_KEYS = tuple(DIETS)
 MAX_REVIEWS = 8
 MAX_REVIEW_CHARS = 400
@@ -30,16 +31,18 @@ PROMPT = (
     "You label NYC restaurants for a food-search app's diet filter. For each "
     "restaurant below, decide for every diet ("
     + ", ".join(DIET_KEYS)
-    + ") whether a person on that diet can eat well there.\n"
+    + ") whether a person on that diet can eat there.\n"
     "Rules:\n"
-    "- true only if the place clearly has several suitable main dishes, or "
-    "the reviews or the name say it caters to that diet. A single side dish "
-    "is not enough.\n"
-    '- Menus marked "estimated" are guesses from the name and cuisine: treat '
-    "them as weak evidence. Reviews and real menus count more.\n"
+    "- vegetarian, vegan, pescatarian, keto: true if the menu or reviews show "
+    "suitable main-dish options a person on that diet could order (for "
+    "example veggie burgers, pasta without meat, tofu bowls, fish plates). "
+    "They do not need to specialize in the diet. A single side dish or "
+    "salad-only add-on is not enough.\n"
+    '- Menus marked "estimated" are guesses from the name and cuisine: still '
+    "use them when they clearly list fitting mains; reviews and real menus "
+    "count more when they conflict.\n"
     "- halal and kosher: true only if the reviews, name or menu explicitly "
-    "say halal or kosher.\n"
-    "- When unsure, answer false.\n"
+    "say halal or kosher. When unsure for halal or kosher, answer false.\n"
     'For each diet you mark true, give a short reason (under 15 words) in "reasons".\n'
     "Reply ONLY with JSON: "
     '{"restaurants": [{"id": "...", '
@@ -69,13 +72,16 @@ def current_labels():
 def diet_q(diet):
     """Q on Restaurant for ``diet``: labeled yes, or unlabeled with a diet cuisine.
 
-    Restaurants not yet classified fall back to the old cuisine match
-    (e.g. a "Vegan" cuisine counts as vegetarian) so the filter still works
-    before ``classify_diets`` has run.
+    Any stored ``DietLabel`` counts for Search (including older prompt versions)
+    so a prompt bump does not empty results until ``classify_diets`` finishes.
+    Restaurants with no label fall back to the old cuisine match (e.g. a
+    "Vegan" cuisine counts as vegetarian).
     """
     from django.db.models import Q
 
-    labels = current_labels()
+    from community.models import DietLabel
+
+    labels = DietLabel.objects.all()
     yes = labels.filter(**{diet: True}).values("place_id")
     fallback = DIETS[diet]["cuisines"] or ()
     return Q(place_id__in=yes) | (

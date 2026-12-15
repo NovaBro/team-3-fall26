@@ -233,7 +233,7 @@
   <tbody>
     {% for item in menu_picks %}
       <tr>
-        <td>{{ item.item_name }}</td>
+        <td>{{ item.item_name }}{% for _key, label in item.diets %} <span class="menu-tag menu-tag--diet menu-tag--small">{{ label }}</span>{% endfor %}</td>
         <td>{{ item.food_category }}</td>
         <td class="mono">{{ item.calories|floatformat:0 }}</td>
         <td class="mono">{{ item.protein|floatformat:0 }}</td>

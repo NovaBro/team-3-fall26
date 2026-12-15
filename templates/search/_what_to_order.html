@@ -20,6 +20,9 @@
               {% for note in dish.notes %}
                 <span class="menu-tag{% if forloop.first %} menu-tag--fit{% endif %}">{{ note }}</span>
               {% endfor %}
+              {% for _key, label in dish.diets %}
+                <span class="menu-tag menu-tag--diet">{{ label }}</span>
+              {% endfor %}
             </span>
           </li>
         {% endfor %}
@@ -51,6 +54,7 @@
     {% else %}
       Source: Google Maps photos, read by AI (Gemini). May be incomplete or out of date.
     {% endif %}
+    Diet tags are guessed from the dish name and description — confirm with the restaurant.
     {% if result.picks %}Picks are a guide; check allergens with staff.{% endif %}
   </p>
 {% else %}

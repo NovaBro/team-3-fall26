@@ -317,11 +317,14 @@ document.addEventListener("click", (e) => {
 })();
 
 // 101: Cuisine: tick several, search when the chip closes.
+// Grey out Diet pills that have no matches for the selected cuisine(s).
 (() => {
   const chip = document.querySelector('.sp-chip2[data-kind="cuisine"]');
   const form = document.getElementById("filter-form");
+  const dietPills = document.getElementById("sp-diet-pills");
   if (!chip || !form) return;
   let dirty = false;
+  let dietFetch = 0;
   const label = () => {
     const names = Array.from(chip.querySelectorAll('input[type="checkbox"]:checked')).map((i) => i.closest("label")?.querySelector("span")?.textContent.trim() || "");
     const s = chip.querySelector("summary");
@@ -330,11 +333,36 @@ document.addEventListener("click", (e) => {
     chip.classList.toggle("is-on", names.length > 0);
     if (x && !names.length) x.remove();
   };
+  const applyDiets = (available) => {
+    if (!dietPills) return;
+    const ok = new Set(available || []);
+    dietPills.querySelectorAll(".sp-pill").forEach((pill) => {
+      const input = pill.querySelector('input[name="diet"]');
+      if (!input) return;
+      const on = ok.has(input.value);
+      pill.classList.toggle("is-unavailable", !on);
+      input.disabled = !on;
+      if (!on && input.checked) input.checked = false;
+    });
+  };
+  const refreshDiets = () => {
+    if (!dietPills || !dietPills.dataset.dietOptionsUrl) return;
+    const params = new URLSearchParams();
+    chip.querySelectorAll('input[name="cuisine"]:checked').forEach((el) => params.append("cuisine", el.value));
+    const selected = form.querySelector('input[name="diet"]:checked');
+    if (selected && !selected.disabled) params.set("diet", selected.value);
+    const seq = ++dietFetch;
+    fetch(`${dietPills.dataset.dietOptionsUrl}?${params}`, { headers: { Accept: "application/json" } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => { if (seq === dietFetch && data) applyDiets(data.available); })
+      .catch(() => {});
+  };
   chip.addEventListener("change", (e) => {
     if (!e.target.matches('input[name="cuisine"]')) return;
     e.stopPropagation();
     dirty = true;
     label();
+    refreshDiets();
   }, true);
   chip.addEventListener("toggle", () => {
     if (!chip.open && dirty) { dirty = false; form.requestSubmit ? form.requestSubmit() : form.submit(); }
