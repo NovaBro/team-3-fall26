@@ -247,8 +247,15 @@ class UserComment(models.Model):
         on_delete=models.SET_NULL,
     )
     user_id = models.PositiveIntegerField()
-    text = models.TextField()
+    text = models.TextField(blank=True)
+    # Stars for this post (top-level Healthy Eats reviews only).
+    score = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(5)],
+    )
     created_at = models.DateTimeField(auto_now_add=True)
+    edited_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]

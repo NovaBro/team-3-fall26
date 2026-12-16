@@ -569,6 +569,9 @@
     (comment.photos || []).forEach((photo) => {
       block.appendChild(renderPhoto(point, photo));
     });
+    if (comment.edited_at) {
+      addText(block, "p", "muted", "Edited");
+    }
     if (comment.can_report && comment.id) {
       block.appendChild(createReportControl(point, { commentId: comment.id }));
     }
@@ -577,25 +580,102 @@
       block.appendChild(renderComment(point, payload, reply, { isReply: true }));
     });
 
-    if (!options.isReply && payload.authenticated && comment.id) {
+    if (payload.authenticated && comment.id) {
       const actions = document.createElement("div");
       actions.className = "community-comment-actions";
+      const isTopLevelReview = !options.isReply && !options.underReview;
 
-      const replyForm = createThreadForm(point, {
-        placeholder: "Write a reply",
-        submitLabel: "Post reply",
-        parentId: comment.id,
-        includePhoto: true,
-      });
-      actions.append(createToggle("Reply", replyForm));
-      // #192: only the comment's author may attach photos to it.
-      const photoForm = comment.is_mine ? createPhotoForm(point, comment.id) : null;
-      if (photoForm) actions.append(createToggle("Add photo", photoForm));
-      actions.append(replyForm);
-      if (photoForm) actions.append(photoForm);
-      block.appendChild(actions);
+      if (isTopLevelReview) {
+        const replyForm = createThreadForm(point, {
+          placeholder: "Write a reply",
+          submitLabel: "Post reply",
+          parentId: comment.id,
+          includePhoto: true,
+        });
+        actions.append(createToggle("Reply", replyForm));
+        // #192: only the comment's author may attach photos to it.
+        const photoForm = comment.is_mine ? createPhotoForm(point, comment.id) : null;
+        if (photoForm) actions.append(createToggle("Add photo", photoForm));
+        actions.append(replyForm);
+        if (photoForm) actions.append(photoForm);
+      }
+
+      if (comment.is_mine) {
+        const editForm = createEditCommentForm(point, comment, {
+          includeRating: isTopLevelReview,
+        });
+        actions.append(createToggle("Edit", editForm));
+        actions.append(editForm);
+        if (comment.can_delete) {
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "community-reply-toggle";
+          remove.textContent = "Delete";
+          remove.addEventListener("click", async () => {
+            if (!window.confirm("Delete this review?")) return;
+            await postCommunity(point, `comment/${comment.id}/delete`, new FormData());
+          });
+          actions.append(remove);
+        }
+      }
+
+      if (actions.childNodes.length) block.appendChild(actions);
     }
     return block;
+  }
+
+  function createEditCommentForm(point, comment, options = {}) {
+    const form = document.createElement("form");
+    form.className = "community-form community-form--reply";
+    form.hidden = true;
+
+    let stars = null;
+    if (options.includeRating) {
+      stars = document.createElement("div");
+      stars.className = "review-stars review-stars--composer";
+      stars.setAttribute("role", "radiogroup");
+      stars.setAttribute("aria-label", "Your rating");
+      const formId = `edit-comment-${comment.id}`;
+      for (let value = 5; value >= 1; value -= 1) {
+        const input = document.createElement("input");
+        input.type = "radio";
+        input.name = "rating";
+        input.id = `${formId}-star-${value}`;
+        input.value = String(value);
+        if (comment.rating === value) input.checked = true;
+        const label = document.createElement("label");
+        label.htmlFor = input.id;
+        label.textContent = `${value} ${value === 1 ? "star" : "stars"}`;
+        stars.append(input, label);
+      }
+      form.appendChild(stars);
+    }
+
+    const textarea = document.createElement("textarea");
+    textarea.name = "text";
+    textarea.rows = 3;
+    textarea.maxLength = 2000;
+    textarea.value = comment.text || "";
+    textarea.setAttribute("aria-label", "Edit comment");
+    form.appendChild(textarea);
+
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "btn";
+    submit.textContent = "Save";
+    form.appendChild(submit);
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData();
+      data.set("text", (textarea.value || "").trim());
+      if (options.includeRating) {
+        const ratingInput = form.querySelector('input[name="rating"]:checked');
+        if (ratingInput) data.set("rating", ratingInput.value);
+      }
+      await postCommunity(point, `comment/${comment.id}/edit`, data);
+    });
+    return form;
   }
 
   function createAddPhotosControl(fileInput) {
@@ -889,22 +969,15 @@
     }
 
     try {
-      const ratingData = new FormData();
-      ratingData.set("rating", ratingInput.value);
-      let payload = await postCommunity(point, "rating", ratingData, { deferRender: true });
+      // One post per submit: rating lives on the new review (not UserRating).
+      const commentData = new FormData();
+      commentData.set("rating", ratingInput.value);
+      commentData.set("text", text);
+      let payload = await postCommunity(point, "comment", commentData, {
+        deferRender: true,
+      });
       if (!payload) return;
-
-      let createdCommentId = null;
-      if (text) {
-        const commentData = new FormData();
-        commentData.set("text", text);
-        const next = await postCommunity(point, "comment", commentData, {
-          deferRender: true,
-        });
-        if (!next) return;
-        payload = next;
-        createdCommentId = payload.created_comment_id || null;
-      }
+      const createdCommentId = payload.created_comment_id || null;
 
       if (photo) {
         const photoData = new FormData();

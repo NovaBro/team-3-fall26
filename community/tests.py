@@ -99,15 +99,16 @@ class CommunityPanelTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse("accounts:login"), response.url)
 
-    def test_rating_is_replaced_for_the_same_user(self):
+    def test_legacy_rate_endpoint_still_writes_userrating(self):
+        """Standalone /rating/ still updates UserRating; panel avg uses post scores."""
         self.client.force_login(self.user)
         rate = reverse("community:rate", kwargs={"kind": self.kind, "key": self.key})
         first = self.client.post(rate, {"rating": "4", "name": "Joe's Pizza"})
         self.assertEqual(first.status_code, 200)
-        self.assertEqual(first.json()["user_rating"], 4)
+        self.assertIsNone(first.json()["user_rating"])
+        self.assertIsNone(first.json()["average_rating"])
         second = self.client.post(rate, {"rating": "2"})
-        self.assertEqual(second.json()["user_rating"], 2)
-        self.assertEqual(second.json()["average_rating"], 2.0)
+        self.assertIsNone(second.json()["user_rating"])
         self.assertEqual(UserRating.objects.count(), 1)
         rejected = self.client.post(rate, {"rating": "9"})
         self.assertEqual(rejected.status_code, 400)
@@ -117,14 +118,16 @@ class CommunityPanelTests(TestCase):
         self.client.force_login(self.user)
         response = self.client.post(
             reverse("community:comment", kwargs={"kind": self.kind, "key": self.key}),
-            {"text": "  Crowded but worth it.  "},
+            {"text": "  Crowded but worth it.  ", "rating": "4"},
         )
         self.assertEqual(response.status_code, 200)
         comment = response.json()["comments"][0]
         self.assertEqual(comment["text"], "Crowded but worth it.")
         self.assertEqual(comment["author"], "foodie")
+        self.assertEqual(comment["rating"], 4)
         self.assertEqual(comment["replies"], [])
         self.assertEqual(comment["photos"], [])
+        self.assertTrue(comment["can_delete"])
         self.assertEqual(response.json()["created_comment_id"], comment["id"])
         self.assertEqual(UserComment.objects.count(), 1)
 
@@ -135,22 +138,31 @@ class CommunityPanelTests(TestCase):
         self.assertEqual(empty.status_code, 400)
         self.assertEqual(UserComment.objects.count(), 1)
 
-    def test_second_review_updates_the_first(self):
-        """One Healthy Eats review per user per place (#171)."""
+    def test_second_review_creates_another_post(self):
+        """Users may leave multiple Healthy Eats reviews per place."""
         self.client.force_login(self.user)
         url = reverse("community:comment", kwargs={"kind": self.kind, "key": self.key})
-        first = self.client.post(url, {"text": "Good."})
-        second = self.client.post(url, {"text": "Better after a second visit."})
-        self.assertEqual(UserComment.objects.count(), 1)
-        self.assertEqual(
+        first = self.client.post(url, {"text": "Good.", "rating": "5"})
+        second = self.client.post(
+            url, {"text": "Better after a second visit.", "rating": "3"}
+        )
+        self.assertEqual(UserComment.objects.count(), 2)
+        self.assertNotEqual(
             second.json()["created_comment_id"], first.json()["created_comment_id"]
         )
-        self.assertEqual(UserComment.objects.get().text, "Better after a second visit.")
+        texts = {c.text for c in UserComment.objects.all()}
+        self.assertEqual(texts, {"Good.", "Better after a second visit."})
+        scores = {c.score for c in UserComment.objects.all()}
+        self.assertEqual(scores, {5, 3})
+        self.assertEqual(second.json()["average_rating"], 4.0)
+        self.assertEqual(second.json()["rating_count"], 2)
 
     def test_replies_are_still_added_separately(self):
         self.client.force_login(self.user)
         url = reverse("community:comment", kwargs={"kind": self.kind, "key": self.key})
-        top = self.client.post(url, {"text": "Good."}).json()["created_comment_id"]
+        top = self.client.post(url, {"text": "Good.", "rating": "4"}).json()[
+            "created_comment_id"
+        ]
         self.client.post(url, {"text": "Reply one", "parent_id": top})
         self.client.post(url, {"text": "Reply two", "parent_id": top})
         self.assertEqual(UserComment.objects.count(), 3)
@@ -179,29 +191,87 @@ class CommunityPanelTests(TestCase):
         parent = next(c for c in payload["comments"] if c["text"] == "old parent")
         self.assertEqual([r["text"] for r in parent["replies"]], ["fresh reply"])
 
-    def test_comment_carries_author_rating(self):
-        """Healthy Eats review rows show the author's stars (Testing Party #200)."""
+    def test_comment_carries_post_rating(self):
+        """Each Healthy Eats review carries its own stars."""
         self.client.force_login(self.user)
         comment_url = reverse(
             "community:comment", kwargs={"kind": self.kind, "key": self.key}
         )
-        rate_url = reverse(
-            "community:rate", kwargs={"kind": self.kind, "key": self.key}
-        )
-        unrated = self.client.post(comment_url, {"text": "No stars yet."})
-        self.assertIsNone(unrated.json()["comments"][0]["rating"])
+        missing = self.client.post(comment_url, {"text": "No stars yet."})
+        self.assertEqual(missing.status_code, 400)
 
-        self.client.post(rate_url, {"rating": "2"})
-        payload = self.client.get(self._detail()).json()
-        comment = payload["comments"][0]
+        rated = self.client.post(comment_url, {"text": "Great.", "rating": "2"})
+        comment = rated.json()["comments"][0]
         self.assertEqual(comment["rating"], 2)
-        self.assertEqual(payload["average_rating"], 2.0)
+        self.assertEqual(rated.json()["average_rating"], 2.0)
 
         self.client.post(
             comment_url, {"text": "Agreed!", "parent_id": str(comment["id"])}
         )
         reply = self.client.get(self._detail()).json()["comments"][0]["replies"][0]
         self.assertNotIn("rating", reply)
+
+    def test_author_can_edit_own_review(self):
+        self.client.force_login(self.user)
+        comment_url = reverse(
+            "community:comment", kwargs={"kind": self.kind, "key": self.key}
+        )
+        created = self.client.post(
+            comment_url, {"text": "First take.", "rating": "3"}
+        ).json()
+        comment_id = created["created_comment_id"]
+        edit_url = reverse(
+            "community:comment_edit",
+            kwargs={"kind": self.kind, "key": self.key, "comment_id": comment_id},
+        )
+        edited = self.client.post(edit_url, {"text": "Revised take.", "rating": "5"})
+        self.assertEqual(edited.status_code, 200)
+        row = edited.json()["comments"][0]
+        self.assertEqual(row["text"], "Revised take.")
+        self.assertEqual(row["rating"], 5)
+        self.assertIsNotNone(row["edited_at"])
+        self.assertEqual(edited.json()["average_rating"], 5.0)
+
+        other = User.objects.create_user(
+            username="intruder", password="sTr0ngPass!2026x"
+        )
+        self.client.force_login(other)
+        forbidden = self.client.post(edit_url, {"text": "Hijack.", "rating": "1"})
+        self.assertEqual(forbidden.status_code, 403)
+
+    def test_author_can_delete_own_review(self):
+        self.client.force_login(self.user)
+        comment_url = reverse(
+            "community:comment", kwargs={"kind": self.kind, "key": self.key}
+        )
+        top = self.client.post(comment_url, {"text": "Keep me.", "rating": "4"}).json()[
+            "created_comment_id"
+        ]
+        doomed = self.client.post(
+            comment_url, {"text": "Remove me.", "rating": "2"}
+        ).json()["created_comment_id"]
+        self.client.post(comment_url, {"text": "nested", "parent_id": doomed})
+        self.assertEqual(UserComment.objects.count(), 3)
+        self.assertEqual(self.client.get(self._detail()).json()["average_rating"], 3.0)
+
+        delete_url = reverse(
+            "community:comment_delete",
+            kwargs={"kind": self.kind, "key": self.key, "comment_id": doomed},
+        )
+        other = User.objects.create_user(
+            username="intruder", password="sTr0ngPass!2026x"
+        )
+        self.client.force_login(other)
+        self.assertEqual(self.client.post(delete_url).status_code, 403)
+        self.assertEqual(UserComment.objects.count(), 3)
+
+        self.client.force_login(self.user)
+        removed = self.client.post(delete_url)
+        self.assertEqual(removed.status_code, 200)
+        self.assertEqual(UserComment.objects.count(), 1)
+        self.assertEqual(UserComment.objects.get().pk, top)
+        self.assertEqual(removed.json()["average_rating"], 4.0)
+        self.assertEqual(removed.json()["rating_count"], 1)
 
     def test_reply_and_comment_photo(self):
         self.client.force_login(self.user)
@@ -211,7 +281,9 @@ class CommunityPanelTests(TestCase):
         photo_url = reverse(
             "community:photo", kwargs={"kind": self.kind, "key": self.key}
         )
-        parent = self.client.post(comment_url, {"text": "Try the slices."})
+        parent = self.client.post(
+            comment_url, {"text": "Try the slices.", "rating": "5"}
+        )
         parent_id = parent.json()["created_comment_id"]
 
         reply = self.client.post(
@@ -255,7 +327,7 @@ class CommunityPanelTests(TestCase):
         photo_url = reverse(
             "community:photo", kwargs={"kind": self.kind, "key": self.key}
         )
-        created = self.client.post(comment_url, {"text": "Mine."})
+        created = self.client.post(comment_url, {"text": "Mine.", "rating": "4"})
         comment_id = created.json()["created_comment_id"]
         self.assertTrue(created.json()["comments"][0]["is_mine"])
 

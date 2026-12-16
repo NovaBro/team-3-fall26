@@ -6,6 +6,7 @@ from django.db.models import Avg, Count
 from django.forms import ImageField
 from django.http import Http404, JsonResponse
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from community.keys import FARMERS_MARKET, GOOGLE, GROCERY, KINDS
@@ -143,7 +144,6 @@ def _comment_dict(
     labels,
     photos_by_comment,
     replies_by_parent=None,
-    ratings_by_user=None,
     viewer_id=None,
 ):
     photos = [
@@ -154,19 +154,21 @@ def _comment_dict(
         )
         if item is not None
     ]
+    is_mine = viewer_id is not None and comment.user_id == viewer_id
     payload = {
         "id": comment.id,
         "author": labels.get(comment.user_id, "User"),
         "text": comment.text,
         "created_at": comment.created_at.isoformat(),
+        "edited_at": comment.edited_at.isoformat() if comment.edited_at else None,
         "photos": photos,
-        "is_mine": viewer_id is not None and comment.user_id == viewer_id,
+        "is_mine": is_mine,
+        "can_delete": is_mine,
         "can_report": viewer_id is not None and comment.user_id != viewer_id,
     }
-    if ratings_by_user is not None:
-        # The author's star rating for this place, shown on the review row (#200).
-        payload["rating"] = ratings_by_user.get(comment.user_id)
+    # Per-post stars on top-level Healthy Eats reviews (not replies).
     if replies_by_parent is not None:
+        payload["rating"] = comment.score
         payload["replies"] = [
             _comment_dict(reply, labels, photos_by_comment, viewer_id=viewer_id)
             for reply in replies_by_parent.get(comment.id, [])
@@ -195,14 +197,12 @@ def _recent_comments(subject):
 
 
 def panel_payload(request, subject):
-    stats = subject.ratings.aggregate(average=Avg("score"), count=Count("id"))
-    user_rating = None
-    if request.user.is_authenticated:
-        user_rating = (
-            subject.ratings.filter(user_id=request.user.id)
-            .values_list("score", flat=True)
-            .first()
-        )
+    # Average from per-post scores on top-level Healthy Eats reviews.
+    stats = subject.comments.filter(
+        parent__isnull=True,
+        google_review__isnull=True,
+        score__isnull=False,
+    ).aggregate(average=Avg("score"), count=Count("id"))
     comments = _recent_comments(subject)
     viewer_id = request.user.id if request.user.is_authenticated else None
     photos = list(subject.photos.select_related("comment").all()[:PHOTO_LIMIT])
@@ -227,11 +227,6 @@ def panel_payload(request, subject):
         else:
             top_level.append(comment)
     top_level.reverse()
-    ratings_by_user = dict(
-        subject.ratings.filter(
-            user_id__in={comment.user_id for comment in top_level}
-        ).values_list("user_id", "score")
-    )
     for review_comments in comments_by_review.values():
         review_comments.reverse()
     average = stats["average"]
@@ -242,16 +237,16 @@ def panel_payload(request, subject):
         "address": subject.address,
         "authenticated": request.user.is_authenticated,
         "login_url": reverse("accounts:login"),
-        "user_rating": user_rating,
+        # Always null so each new review picks fresh stars.
+        "user_rating": None,
         "average_rating": round(average, 1) if average is not None else None,
-        "rating_count": stats["count"],
+        "rating_count": stats["count"] or 0,
         "comments": [
             _comment_dict(
                 comment,
                 labels,
                 photos_by_comment,
                 replies_by_parent,
-                ratings_by_user=ratings_by_user,
                 viewer_id=viewer_id,
             )
             for comment in top_level
@@ -366,6 +361,31 @@ def _google_review_for_subject(subject, raw_review_id):
     return review, None
 
 
+def _parse_score(raw):
+    """Return a 1–5 int, None if blank, or raise ValueError if invalid."""
+    if raw in (None, ""):
+        return None
+    try:
+        score = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Rating must be from 1 to 5.") from exc
+    if score not in range(1, 6):
+        raise ValueError("Rating must be from 1 to 5.")
+    return score
+
+
+def _own_comment(subject, comment_id, user_id):
+    """Load a comment on *subject* owned by *user_id*, or an error response."""
+    comment = UserComment.objects.filter(pk=comment_id, subject=subject).first()
+    if comment is None:
+        return None, JsonResponse({"error": "Comment not found."}, status=404)
+    if comment.user_id != user_id:
+        return None, JsonResponse(
+            {"error": "You can only change your own comments."}, status=403
+        )
+    return comment, None
+
+
 @login_required
 @require_POST
 def comment(request, kind, key):
@@ -376,8 +396,6 @@ def comment(request, kind, key):
         address=request.POST.get("address", ""),
     )
     text = (request.POST.get("text") or "").strip()
-    if not text:
-        return JsonResponse({"error": "Write a comment first."}, status=400)
     if len(text) > COMMENT_MAX_LENGTH:
         return JsonResponse(
             {"error": "Comment must be 2000 characters or fewer."}, status=400
@@ -394,34 +412,81 @@ def comment(request, kind, key):
         return JsonResponse(
             {"error": "A reply cannot also target a Google review."}, status=400
         )
-    created = None
-    if parent is None and google_review is None:
-        # One Healthy Eats review per user per place (#171): a new review
-        # updates the earlier one, so its replies and photos stay attached.
-        created = (
-            UserComment.objects.filter(
-                subject=subject,
-                user_id=request.user.id,
-                parent__isnull=True,
-                google_review__isnull=True,
-            )
-            .order_by("-created_at", "-pk")
-            .first()
-        )
-        if created is not None:
-            created.text = text
-            created.save(update_fields=["text"])
-    if created is None:
-        created = UserComment.objects.create(
-            subject=subject,
-            parent=parent,
-            google_review=google_review,
-            user_id=request.user.id,
-            text=text,
-        )
+    is_top_level_review = parent is None and google_review is None
+    score = None
+    if is_top_level_review:
+        try:
+            score = _parse_score(request.POST.get("rating"))
+        except ValueError as exc:
+            return JsonResponse({"error": str(exc)}, status=400)
+        if score is None:
+            return JsonResponse({"error": "Choose a rating from 1 to 5."}, status=400)
+        # Stars-only reviews are allowed (empty text).
+    elif not text:
+        return JsonResponse({"error": "Write a comment first."}, status=400)
+    created = UserComment.objects.create(
+        subject=subject,
+        parent=parent,
+        google_review=google_review,
+        user_id=request.user.id,
+        text=text,
+        score=score,
+    )
     payload = panel_payload(request, subject)
     payload["created_comment_id"] = created.id
     return JsonResponse(payload)
+
+
+@login_required
+@require_POST
+def comment_edit(request, kind, key, comment_id):
+    """Update the author's own comment text (and score for top-level reviews)."""
+    subject = CommunitySubject.objects.filter(kind=kind, key=key).first()
+    if subject is None:
+        raise Http404("Place not found.")
+    comment, error = _own_comment(subject, comment_id, request.user.id)
+    if error is not None:
+        return error
+    text = (request.POST.get("text") or "").strip()
+    if len(text) > COMMENT_MAX_LENGTH:
+        return JsonResponse(
+            {"error": "Comment must be 2000 characters or fewer."}, status=400
+        )
+    is_top_level_review = comment.parent_id is None and comment.google_review_id is None
+    update_fields = ["text", "edited_at"]
+    if is_top_level_review:
+        raw_rating = request.POST.get("rating")
+        if raw_rating not in (None, ""):
+            try:
+                score = _parse_score(raw_rating)
+            except ValueError as exc:
+                return JsonResponse({"error": str(exc)}, status=400)
+            comment.score = score
+            update_fields.append("score")
+        if not text and comment.score is None:
+            return JsonResponse(
+                {"error": "Write a comment or keep a rating."}, status=400
+            )
+    elif not text:
+        return JsonResponse({"error": "Write a comment first."}, status=400)
+    comment.text = text
+    comment.edited_at = timezone.now()
+    comment.save(update_fields=update_fields)
+    return JsonResponse(panel_payload(request, subject))
+
+
+@login_required
+@require_POST
+def comment_delete(request, kind, key, comment_id):
+    """Remove the author's own comment (replies and photos cascade)."""
+    subject = CommunitySubject.objects.filter(kind=kind, key=key).first()
+    if subject is None:
+        raise Http404("Place not found.")
+    comment, error = _own_comment(subject, comment_id, request.user.id)
+    if error is not None:
+        return error
+    comment.delete()
+    return JsonResponse(panel_payload(request, subject))
 
 
 @login_required
