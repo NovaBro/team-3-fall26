@@ -46,6 +46,8 @@ UNLINKED_HEALTH_FOCUS_WEIGHTS = (0.79, 0.21)
 # PERSONAL_SHARE of the total; the two base weights above share the rest.
 # Order: (nutrition_or_prior, rating, personal).
 PERSONAL_SHARE = 0.20
+# Lift every Health+ surface (list, detail, Top picks) without changing order.
+HEALTH_SCORE_BOOST = 10
 
 
 def _with_personal(base):
@@ -1264,7 +1266,7 @@ def score_restaurant(
         place_lat=place_lat,
         place_lng=place_lng,
     )
-    score = base_points + mood_delta
+    score = max(0.0, min(100.0, base_points + mood_delta + HEALTH_SCORE_BOOST))
 
     favorite = info.get("favorite")
     is_favorite = favorite is not None

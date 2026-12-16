@@ -78,6 +78,7 @@ from search.forms import (
     RESTAURANT,
     SAVED,
     SORT_DEFAULT_DIR,
+    SORT_HEALTH,
     STORE_TYPE_CHOICES,
     FindFoodForm,
 )
@@ -263,8 +264,11 @@ def _find_food(form, request=None):
 
     combined = restaurants + markets + stores
     find_food.set_distances(combined, lat, lng)
-    # MiniLM scores for sort / min_health; visible page is rescored below.
+    # MiniLM for min_health / non-health sorts; Health+ sort uses composite below.
     find_food.attach_health_scores(combined)
+    # Sort by the same composite Health+ the list shows (not raw MiniLM).
+    if request is not None and data["sort"] == SORT_HEALTH:
+        _attach_viewer_health_scores(request, combined)
     combined = find_food.sort_items(combined, data["sort"], data["dir"])
 
     page_obj = Paginator(combined, PAGE_SIZE).get_page(form.data.get("page"))
@@ -272,15 +276,9 @@ def _find_food(form, request=None):
     resolve(items, fetch=True)
     # Same composite Health+ as the detail page and place panel (list mismatch).
     if request is not None:
-        for item in items:
-            if item.get("kind") != GOOGLE_KIND or not item.get("place_id"):
-                continue
-            restaurant = Restaurant.objects.filter(place_id=item["place_id"]).first()
-            if restaurant is None:
-                continue
-            score = _viewer_health_score(request, restaurant)
-            if score is not None:
-                item["health"] = score
+        if data["sort"] != SORT_HEALTH:
+            _attach_viewer_health_scores(request, items)
+        # When sort=health, items already carry composite scores from above.
     # 72: goal tags (same names and bars as Top picks; stored scores only).
     ids = [i["place_id"] for i in items if i.get("place_id")]
     if ids:
@@ -1434,6 +1432,51 @@ def _restaurant_or_404(place_id, fetch=False):
     ):
         raise Http404("Restaurant not found")
     return restaurant
+
+
+def _attach_viewer_health_scores(request, items):
+    """Set composite Health+ (0–100) on Google restaurant items for this viewer.
+
+    Bulk-loads restaurants and enrichments so Find food can sort by the same
+    score the list and detail page show.
+    """
+    ids = [
+        item["place_id"]
+        for item in items
+        if item.get("kind") == GOOGLE_KIND and item.get("place_id")
+    ]
+    if not ids:
+        return
+    restaurants = {
+        row.place_id: row for row in Restaurant.objects.filter(place_id__in=ids)
+    }
+    places = {
+        row.place_id: row
+        for row in PlaceEnrichment.objects.filter(
+            kind=GOOGLE_KIND, place_id__in=ids
+        ).prefetch_related("reviews")
+    }
+    profile = _profile_for(request)
+    feedback = _feedback_prefs(request)
+    mood_check_in = _mood_check_in_for(request)
+    viewer_coords = user_latlng(request.user) if request.user.is_authenticated else None
+    user_lat = viewer_coords[0] if viewer_coords else None
+    user_lng = viewer_coords[1] if viewer_coords else None
+    for item in items:
+        place_id = item.get("place_id")
+        restaurant = restaurants.get(place_id)
+        if restaurant is None:
+            continue
+        score, _tags, _breakdown = score_for_place(
+            restaurant,
+            places.get(place_id),
+            profile=profile,
+            feedback=feedback,
+            mood_check_in=mood_check_in,
+            user_lat=user_lat,
+            user_lng=user_lng,
+        )
+        item["health"] = max(0, min(100, round(score)))
 
 
 def _viewer_health_score(request, restaurant):

@@ -301,6 +301,10 @@ class FindFoodPageTests(FindFoodData):
             [item["name"] for item in by_health],
             ["Joe's Pizza", "Taco Town"],
         )
+        healths = [
+            item["health"] for item in by_health if item.get("health") is not None
+        ]
+        self.assertEqual(healths, sorted(healths, reverse=True))
         near = self.get(
             {
                 "types": "restaurant",
@@ -316,6 +320,56 @@ class FindFoodPageTests(FindFoodData):
             self.get({"lat": "40.7", "lng": "-74"}).context["current_sort"],
             "distance",
         )
+
+    @patch("search.views._ai_scores", return_value=(None, {}))
+    def test_health_sort_uses_composite_not_minilm_order(self, _ai):
+        """When MiniLM and composite disagree, Find food sorts by composite."""
+        make_restaurant(
+            "hi-ml",
+            "Greasy Slice",
+            address="10 A St, Brooklyn, NY 11201",
+            boro="Brooklyn",
+            cuisine="Pizza",
+            latitude=40.69,
+            longitude=-73.98,
+            rating=2.5,
+            rating_count=10,
+        )
+        make_restaurant(
+            "hi-comp",
+            "Green Bowl",
+            address="11 B St, Brooklyn, NY 11201",
+            boro="Brooklyn",
+            cuisine="Salads",
+            latitude=40.691,
+            longitude=-73.981,
+            rating=4.9,
+            rating_count=200,
+        )
+        # Misleading MiniLM ranks: greasy place looks "healthier" in storage.
+        HealthScore.objects.create(place_id="hi-ml", score=0.99)
+        HealthScore.objects.create(place_id="hi-comp", score=0.01)
+        from search.find_food import attach_health_scores, sort_items
+
+        mini_only = [
+            {"name": "Greasy Slice", "place_id": "hi-ml", "key": "a", "health": None},
+            {"name": "Green Bowl", "place_id": "hi-comp", "key": "b", "health": None},
+        ]
+        attach_health_scores(mini_only)
+        mini_order = [i["name"] for i in sort_items(mini_only, "health", "desc")]
+        self.assertEqual(mini_order, ["Greasy Slice", "Green Bowl"])
+
+        by_health = [
+            item
+            for item in self.get(
+                {"types": "restaurant", "sort": "health", "dir": "desc"}
+            ).context["items"]
+            if item["name"] in ("Greasy Slice", "Green Bowl")
+        ]
+        self.assertEqual(
+            [item["name"] for item in by_health], ["Green Bowl", "Greasy Slice"]
+        )
+        self.assertGreater(by_health[0]["health"], by_health[1]["health"])
 
     def test_list_health_matches_detail_page_score(self):
         """Visible list Health+ uses the composite score, not raw MiniLM only."""

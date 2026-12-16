@@ -202,8 +202,10 @@ class BreakdownTests(TestCase):
             [p["section"] for p in breakdown["parts"]],
             ["nutrition", "rating", "personal"],
         )
+        from search.recommend import HEALTH_SCORE_BOOST
+
         parts_sum = sum(p["points"] for p in breakdown["parts"])
-        self.assertAlmostEqual(parts_sum, score, places=5)
+        self.assertAlmostEqual(parts_sum + HEALTH_SCORE_BOOST, score, places=5)
         self.assertAlmostEqual(breakdown["total"], score, places=5)
         self.assertEqual(breakdown["tags"], tags)
         self.assertAlmostEqual(
