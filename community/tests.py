@@ -138,6 +138,35 @@ class CommunityPanelTests(TestCase):
         self.assertEqual(empty.status_code, 400)
         self.assertEqual(UserComment.objects.count(), 1)
 
+    def test_comment_falls_back_to_prior_userrating(self):
+        """Old JS: /rating/ then text-only /comment/ still creates a scored post."""
+        self.client.force_login(self.user)
+        rate = reverse("community:rate", kwargs={"kind": self.kind, "key": self.key})
+        comment = reverse(
+            "community:comment", kwargs={"kind": self.kind, "key": self.key}
+        )
+        self.assertEqual(self.client.post(rate, {"rating": "4"}).status_code, 200)
+        response = self.client.post(comment, {"text": "From cached composer."})
+        self.assertEqual(response.status_code, 200)
+        row = response.json()["comments"][0]
+        self.assertEqual(row["text"], "From cached composer.")
+        self.assertEqual(row["rating"], 4)
+        self.assertEqual(UserComment.objects.get().score, 4)
+
+    def test_comment_without_rating_or_userrating_is_rejected(self):
+        self.client.force_login(self.user)
+        other = User.objects.create_user(
+            username="norating", password="sTr0ngPass!2026x"
+        )
+        self.client.force_login(other)
+        response = self.client.post(
+            reverse("community:comment", kwargs={"kind": self.kind, "key": self.key}),
+            {"text": "No stars."},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("rating", response.json()["error"].lower())
+        self.assertEqual(UserComment.objects.count(), 0)
+
     def test_second_review_creates_another_post(self):
         """Users may leave multiple Healthy Eats reviews per place."""
         self.client.force_login(self.user)
