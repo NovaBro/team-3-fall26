@@ -70,23 +70,28 @@ def current_labels():
 
 
 def diet_q(diet):
-    """Q on Restaurant for ``diet``: labeled yes, or unlabeled with a diet cuisine.
+    """Q on Restaurant for ``diet``: menu dish match, else no-menu label fallback.
 
-    Any stored ``DietLabel`` counts for Search (including older prompt versions)
-    so a prompt bump does not empty results until ``classify_diets`` finishes.
-    Restaurants with no label fall back to the old cuisine match (e.g. a
-    "Vegan" cuisine counts as vegetarian).
+    Prefer places with a stored MenuStat / MenuEstimate dish that supports the
+    diet (see ``search.menu_diet_index``). Places with no stored menu still use
+    ``DietLabel`` (any prompt version) or the old cuisine fallback for
+    unlabeled rows.
     """
     from django.db.models import Q
 
     from community.models import DietLabel
+    from search.menu_diet_index import place_ids_for_diet, places_with_any_menu
 
+    menu_yes = place_ids_for_diet(diet)
+    with_menu = places_with_any_menu()
     labels = DietLabel.objects.all()
-    yes = labels.filter(**{diet: True}).values("place_id")
+    label_yes = labels.filter(**{diet: True}).values("place_id")
     fallback = DIETS[diet]["cuisines"] or ()
-    return Q(place_id__in=yes) | (
+    no_menu = ~Q(place_id__in=with_menu)
+    label_or_cuisine = Q(place_id__in=label_yes) | (
         ~Q(place_id__in=labels.values("place_id")) & Q(cuisine__in=fallback)
     )
+    return Q(place_id__in=menu_yes) | (no_menu & label_or_cuisine)
 
 
 def current_label(place_id):
@@ -99,6 +104,22 @@ def current_label(place_id):
     if row is None or not is_current(row.model_name):
         return None
     return row
+
+
+def label_for_display(place_id):
+    """DietLabel to show on the detail page (any prompt version).
+
+    Matches Search ``diet_q``, which still trusts older labels until
+    ``classify_diets`` rewrites them. Prefer a current-prompt row when present.
+    """
+    from community.models import DietLabel
+
+    if not place_id:
+        return None
+    current = current_labels().filter(place_id=place_id).first()
+    if current is not None:
+        return current
+    return DietLabel.objects.filter(place_id=place_id).first()
 
 
 def diets_for(label):

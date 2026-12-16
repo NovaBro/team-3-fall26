@@ -4,11 +4,12 @@ from django.template.loader import render_to_string
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
-from community.models import MenuEstimate
+from community.models import DietLabel, MenuEstimate
 from nycfood.test_utils import ALL_DATABASES, make_restaurant
+from search import diet_classify as dc
 from search import menu_estimate as me
 from search import what_to_order as wto
-from search.dish_diets import diets_for_text
+from search.dish_diets import dish_supports_diet, diets_for_text
 
 
 def keys(name, description="", kind=""):
@@ -55,6 +56,41 @@ class HeuristicTests(SimpleTestCase):
 
     def test_keto_explicit(self):
         self.assertIn("keto", keys("Keto Bowl"))
+
+    def test_mapo_tofu_ignores_description_pork_for_vegetarian(self):
+        tagged = keys(
+            "Mapo Tofu",
+            "Soft tofu and minced pork in a spicy chili bean sauce.",
+        )
+        self.assertEqual(tagged, ["vegetarian", "pescatarian"])
+        self.assertNotIn("vegan", tagged)
+
+    def test_meat_in_veg_classic_name_still_blocks(self):
+        self.assertNotIn("vegetarian", keys("Chicken Mapo Tofu"))
+        self.assertNotIn("vegetarian", keys("Beef Tofu"))
+
+    def test_dish_supports_diet_is_stricter_than_display_tags(self):
+        self.assertTrue(
+            dish_supports_diet(
+                "Mapo Tofu",
+                "Soft tofu and minced pork in a spicy chili bean sauce.",
+                "vegetarian",
+            )
+        )
+        self.assertFalse(dish_supports_diet("Chicken Caesar", "", "vegetarian"))
+        self.assertFalse(dish_supports_diet("French Fries", "", "vegetarian"))
+        self.assertTrue(dish_supports_diet("Vegan Buddha Bowl", "", "vegan"))
+        self.assertFalse(dish_supports_diet("Mapo Tofu", "", "vegan"))
+        self.assertTrue(dish_supports_diet("Grilled Salmon", "", "pescatarian"))
+        self.assertTrue(dish_supports_diet("Halal Gyro", "", "halal"))
+
+    def test_spare_rib_tips_not_vegetarian(self):
+        """Singular 'rib' must count as meat (Tien Chu: Spare Rib Tips…)."""
+        name = "Spare Rib Tips w. Garlic Sauce"
+        self.assertEqual(keys(name), [])
+        self.assertFalse(dish_supports_diet(name, "", "vegetarian"))
+        self.assertFalse(dish_supports_diet(name, "", "vegan"))
+        self.assertFalse(dish_supports_diet(name, "", "pescatarian"))
 
 
 class WhatToOrderDietTagTests(TestCase):
@@ -112,3 +148,18 @@ class WhatToOrderDietTagTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "menu-tag--diet")
         self.assertContains(response, "Vegetarian")
+
+    def test_detail_page_shows_restaurant_diet_label(self):
+        make_restaurant("p3", "Lichee Spot", cuisine="Chinese")
+        DietLabel.objects.create(
+            place_id="p3",
+            model_name="fake-model|diet-v1",
+            vegetarian=True,
+            reasons={"vegetarian": "Mapo Tofu and spring rolls"},
+        )
+        self.assertIsNotNone(dc.label_for_display("p3"))
+        response = self.client.get(reverse("search:restaurant_detail", args=["p3"]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Diet options:")
+        self.assertContains(response, "Vegetarian")
+        self.assertContains(response, "AI-classified")

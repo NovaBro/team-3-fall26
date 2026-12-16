@@ -317,6 +317,15 @@ class FindFoodPageTests(FindFoodData):
             "distance",
         )
 
+    def test_list_health_matches_detail_page_score(self):
+        """Visible list Health+ uses the composite score, not raw MiniLM only."""
+        HealthScore.objects.create(place_id="1", score=0.9)
+        list_item = self.items({"types": "restaurant"})["Joe's Pizza"]
+        detail = self.client.get(reverse("search:restaurant_detail", args=["1"]))
+        self.assertEqual(list_item["health"], detail.context["healthiness_score"])
+        # Raw MiniLM would be 90; composite should differ for this fixture.
+        self.assertNotEqual(list_item["health"], 90)
+
     def test_sort_items_puts_missing_values_last(self):
         rows = [
             {"name": "A", "key": "a", "rating": None},

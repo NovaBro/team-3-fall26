@@ -50,7 +50,14 @@ from community.models import (
 )
 from restaurants.diet_filters import ALLERGY_CHOICES, HOMEPAGE_DIET_CHOICES
 from restaurants.places import PlacesError, distance_m, locate_place, outside_nyc_bounds
-from search import ai_scores, find_food, menu_estimate, reason_writer, what_to_order
+from search import (
+    ai_scores,
+    diet_classify,
+    find_food,
+    menu_estimate,
+    reason_writer,
+    what_to_order,
+)
 from search.dish_diets import diets_for_text
 from search.cook_at_home import (
     cook_at_home_picks,
@@ -203,7 +210,7 @@ def index(request):
         "location_label": "",
     }
     if form.is_valid():
-        context.update(_find_food(form))
+        context.update(_find_food(form, request))
         context["current_sort"] = form.cleaned_data["sort"]
         context["current_dir"] = form.cleaned_data["dir"]
         context["location_from_zip"] = form.cleaned_data.get("location_from_zip", False)
@@ -223,7 +230,7 @@ def index(request):
     return render(request, "search/index.html", context)
 
 
-def _find_food(form):
+def _find_food(form, request=None):
     data = form.cleaned_data
     lat, lng, radius_m = data["lat"], data["lng"], form.radius_m
     types = data["types"]
@@ -256,12 +263,24 @@ def _find_food(form):
 
     combined = restaurants + markets + stores
     find_food.set_distances(combined, lat, lng)
+    # MiniLM scores for sort / min_health; visible page is rescored below.
     find_food.attach_health_scores(combined)
     combined = find_food.sort_items(combined, data["sort"], data["dir"])
 
     page_obj = Paginator(combined, PAGE_SIZE).get_page(form.data.get("page"))
     items = list(page_obj.object_list)
     resolve(items, fetch=True)
+    # Same composite Health+ as the detail page and place panel (list mismatch).
+    if request is not None:
+        for item in items:
+            if item.get("kind") != GOOGLE_KIND or not item.get("place_id"):
+                continue
+            restaurant = Restaurant.objects.filter(place_id=item["place_id"]).first()
+            if restaurant is None:
+                continue
+            score = _viewer_health_score(request, restaurant)
+            if score is not None:
+                item["health"] = score
     # 72: goal tags (same names and bars as Top picks; stored scores only).
     ids = [i["place_id"] for i in items if i.get("place_id")]
     if ids:
@@ -1470,6 +1489,12 @@ def restaurant_detail(request, place_id):
         user_lat=viewer_coords[0] if viewer_coords else None,
         user_lng=viewer_coords[1] if viewer_coords else None,
     )
+    diet_labels = [
+        label
+        for _key, label in diet_classify.diets_for(
+            diet_classify.label_for_display(place_id)
+        )
+    ]
 
     return render(
         request,
@@ -1479,6 +1504,7 @@ def restaurant_detail(request, place_id):
             "name": restaurant.name,
             "address": address,
             "cuisine": restaurant.cuisine,
+            "diet_labels": diet_labels,
             "score_chips": __import__(
                 "search.score_chips", fromlist=["build_chips"]
             ).build_chips(score_breakdown),
@@ -1486,7 +1512,7 @@ def restaurant_detail(request, place_id):
             "place": place,
             "menu_picks": menu_picks,
             "menustat_name": menustat_name,
-            "healthiness_score": max(0, min(100, healthiness_score)),
+            "healthiness_score": max(0, min(100, round(healthiness_score))),
             "reason_tags": reason_tags,
             "score_breakdown": score_breakdown,
             "reason_blurb": _reason_blurb(place_id, restaurant, place),

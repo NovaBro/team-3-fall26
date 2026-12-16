@@ -14,8 +14,10 @@ from community.keys import GOOGLE
 from community.models import DietLabel, MenuEstimate, PlaceEnrichment, PlaceReview
 from nycfood.test_utils import ALL_DATABASES, make_restaurant
 from search import diet_classify as dc
+from search import menu_estimate as me
 from search.find_food import available_diets, restaurant_rows
 from search.forms import FindFoodForm
+from search.menu_diet_index import clear_menu_diet_cache
 from search.menustat import clear_menustat_cache
 from search.models import MenuItem
 from search.place_panel import panel_context
@@ -186,6 +188,8 @@ class DietFilterTests(TestCase):
     databases = ALL_DATABASES
 
     def setUp(self):
+        clear_menu_diet_cache()
+        self.addCleanup(clear_menu_diet_cache)
         make_restaurant("1", "Pasta Verde", cuisine="Italian")
         make_restaurant("2", "Meat Palace", cuisine="Italian")
         make_restaurant("3", "Green Leaf", cuisine="Vegan")
@@ -197,13 +201,13 @@ class DietFilterTests(TestCase):
     def names(self, **data):
         return sorted(row["name"] for row in restaurant_rows(data))
 
-    def test_cuisine_and_diet_combine_through_label(self):
+    def test_cuisine_and_diet_combine_through_label_when_no_menu(self):
         self.assertEqual(
             self.names(cuisine=["Italian"], diet="vegetarian"), ["Pasta Verde"]
         )
 
-    def test_older_prompt_labels_still_match_in_search(self):
-        """A prompt bump must not empty Search until classify_diets rewrites rows."""
+    def test_older_prompt_labels_still_match_when_no_menu(self):
+        """No stored menu: older DietLabel still counts for Search."""
         self.assertEqual(
             self.names(cuisine=["American"], diet="vegetarian"),
             ["Old Label Grill"],
@@ -227,7 +231,45 @@ class DietFilterTests(TestCase):
         self.assertTrue(form.is_valid(), form.errors)
         self.assertEqual(self.names(diet="halal"), [])
         DietLabel.objects.filter(place_id="2").update(halal=True)
+        clear_menu_diet_cache()
         self.assertEqual(self.names(diet="halal"), ["Meat Palace"])
+
+    def test_menu_dish_matches_diet_even_without_label(self):
+        make_restaurant("5", "Spring Roll House", cuisine="Chinese")
+        MenuEstimate.objects.create(
+            place_id="5",
+            model_name=me.model_tag("test"),
+            items=[
+                {
+                    "name": "Vegetable Spring Rolls",
+                    "description": "Cabbage and carrots",
+                    "kind": "main",
+                    "calories": 200,
+                }
+            ],
+        )
+        clear_menu_diet_cache()
+        self.assertEqual(
+            self.names(cuisine=["Chinese"], diet="vegetarian"),
+            ["Spring Roll House"],
+        )
+
+    def test_meat_only_menu_ignores_vegetarian_label(self):
+        """With a stored menu, DietLabel alone is not enough."""
+        MenuEstimate.objects.create(
+            place_id="1",
+            model_name=me.model_tag("test"),
+            items=[
+                {
+                    "name": "Chicken Parmesan",
+                    "description": "Breaded chicken",
+                    "kind": "main",
+                    "calories": 800,
+                }
+            ],
+        )
+        clear_menu_diet_cache()
+        self.assertEqual(self.names(cuisine=["Italian"], diet="vegetarian"), [])
 
     def test_search_page_offers_halal_pill(self):
         response = self.client.get(reverse("search:index"))
