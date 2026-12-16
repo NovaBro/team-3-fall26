@@ -461,3 +461,80 @@ body:has(.sp) { overflow: hidden; }
 .pp-cal__btn { min-height: 42px; border: 0; border-radius: 999px; background: #185fa5; color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .pp-cal__btn:hover { background: #0c447c; }
 :root[data-theme="dark"] .pp-cal__field select, :root[data-theme="dark"] .pp-cal__field input { background: #1b2633; color-scheme: dark; }
+
+/* Location chip: one field for a place or ZIP, with "my location" at its end. */
+.sp-place { display: flex; align-items: center; height: 40px; margin-bottom: 14px;
+  border: 1px solid #d9dde3; border-radius: 10px; padding: 0 4px 0 12px; background: #fff; }
+.sp-place:focus-within { border-color: #7f96d6; box-shadow: 0 0 0 3px rgba(127, 150, 214, .2); }
+#loc-chip .sp-place input { flex: 1; min-width: 0; border: 0 !important; outline: 0; background: transparent;
+  box-shadow: none !important; padding: 0 !important; height: 100%; font-size: 14px; }
+.sp-place__me { flex: none; width: 32px; height: 32px; display: inline-flex; align-items: center;
+  justify-content: center; border: 0; border-radius: 8px; background: transparent; color: #1a73e8; cursor: pointer; }
+.sp-place__me:hover { background: #eef2f8; }
+.sp-walk__label { font-size: 12px; color: #5f6672; margin: 0 0 6px; }
+.sp-walk { display: grid; grid-template-columns: repeat(5, 1fr); border: 1px solid #d9dde3;
+  border-radius: 10px; overflow: hidden; }
+.sp-walk__opt { position: relative; margin: 0; cursor: pointer; }
+.sp-walk__opt + .sp-walk__opt { border-left: 1px solid #e3e6ea; }
+.sp-walk__opt input { position: absolute; opacity: 0; pointer-events: none; }
+.sp-walk__opt span { display: block; text-align: center; font-size: 13px; padding: 8px 0; color: #2a2f36; }
+.sp-walk__opt:hover span { background: #f3f5f9; }
+.sp-walk__opt input:checked + span { background: #dfe7f9; color: #2c4a8f; font-weight: 600; }
+.sp-walk__opt input:focus-visible + span { outline: 2px solid #7f96d6; outline-offset: -2px; }
+#loc-chip .sp-pop-actions { display: flex; justify-content: flex-end; gap: 8px; margin: 0; }
+.sp-apply { border: 0; border-radius: 8px; padding: 8px 18px; font-size: 14px; font-weight: 600; color: #fff;
+  background: linear-gradient(90deg, #7f96d6, #b3cbf8); cursor: pointer; }
+.sp-apply:hover { background: linear-gradient(90deg, #6f86c8, #a3bdf2); }
+.sp-apply--block { display: block; width: 100%; }
+#loc-chip .sp-pop-actions { flex-direction: column; margin-top: 16px; }
+#loc-chip #loc-status:empty { display: none; }
+html[data-theme="dark"] .sp-place { background: #1f2227; border-color: #3b3f46; }
+html[data-theme="dark"] .sp-place__me:hover { background: #2a2d33; }
+html[data-theme="dark"] .sp-walk__label { color: #a3a8b0; }
+html[data-theme="dark"] .sp-walk { border-color: #3b3f46; }
+html[data-theme="dark"] .sp-walk__opt + .sp-walk__opt { border-left-color: #3b3f46; }
+html[data-theme="dark"] .sp-walk__opt span { color: #e6e7ea; }
+html[data-theme="dark"] .sp-walk__opt:hover span { background: #2a2d33; }
+html[data-theme="dark"] .sp-walk__opt input:checked + span { background: #2f3b5c; color: #c9d6f5; }
+html[data-theme="dark"] .sp-apply { background: #3b4f7e; color: #d9def0; }
+html[data-theme="dark"] .sp-apply:hover { background: #45598a; }
+.sp-suggest--place { top: calc(100% + 4px); }
+.sp-suggest--place .sp-suggest__name b { font-weight: 700; }
+#loc-chip .sp-walk { margin-bottom: 16px; }
+
+/* Results sort: "Sort by health score" pill with a flat menu. */
+.sp-sortby { position: relative; margin-left: auto; }
+.sp-sortby > summary { list-style: none; display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+  font-size: 13px; color: #2c4a8f; padding: 7px 14px; border-radius: 999px; background: #e6eefb;
+  border: 1px solid #9db6ea; user-select: none; }
+.sp-sortby > summary::-webkit-details-marker { display: none; }
+.sp-sortby > summary:hover { background: #dbe5f8; }
+.sp-sortby__chev { color: #7f96d6; transition: transform .15s; }
+.sp-sortby[open] .sp-sortby__chev { transform: rotate(180deg); }
+.sp-sortby__menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 1100; width: 260px; padding: 8px 0;
+  background: #fff; border: 1px solid #e3e6ea; border-radius: 14px; box-shadow: 0 10px 28px rgba(20, 30, 50, .12); }
+.sp-sortby__opt { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px;
+  border: 0; background: transparent; font: inherit; font-size: 14px; color: #2a2f36; text-align: left;
+  padding: 10px 18px; cursor: pointer; }
+.sp-sortby__opt:hover { background: #f5f6f8; }
+.sp-sortby__opt.is-on { font-weight: 600; color: #1f2430; }
+.sp-sortby__opt.is-on svg { color: #2c4a8f; flex: none; }
+.sp-sortby__opt:disabled { color: #b4b9c1; cursor: not-allowed; background: transparent; }
+.sp-sortby__opt small { display: block; font-size: 11px; margin-top: 2px; }
+html[data-theme="dark"] .sp-sortby > summary { background: #2a3550; border-color: #4a5f92; color: #c9d6f5; }
+html[data-theme="dark"] .sp-sortby > summary:hover { background: #303d5c; }
+html[data-theme="dark"] .sp-sortby__menu { background: #1f232a; border-color: #343a46; box-shadow: 0 10px 28px rgba(0, 0, 0, .45); }
+html[data-theme="dark"] .sp-sortby__opt { color: #e6e7ea; }
+html[data-theme="dark"] .sp-sortby__opt:hover { background: #2a303a; }
+html[data-theme="dark"] .sp-sortby__opt.is-on { color: #fff; }
+html[data-theme="dark"] .sp-sortby__opt.is-on svg { color: #c9d6f5; }
+html[data-theme="dark"] .sp-sortby__opt:disabled { color: #5c626c; }
+
+/* "12 in view · Show all" when the list follows the map. */
+.sp-inview { font-size: 13px; color: #5f6672; }
+.sp-inview b { color: #1f2430; font-weight: 600; }
+.sp-linkbtn { border: 0; background: none; padding: 0; font: inherit; color: #2c4a8f; text-decoration: underline; cursor: pointer; }
+.result[hidden] { display: none !important; }
+html[data-theme="dark"] .sp-inview { color: #a3a8b0; }
+html[data-theme="dark"] .sp-inview b { color: #e6e7ea; }
+html[data-theme="dark"] .sp-linkbtn { color: #c9d6f5; }
