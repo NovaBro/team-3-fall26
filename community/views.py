@@ -420,6 +420,13 @@ def comment(request, kind, key):
         except ValueError as exc:
             return JsonResponse({"error": str(exc)}, status=400)
         if score is None:
+            # Old cached composers POST /rating/ then /comment/ without rating.
+            score = (
+                UserRating.objects.filter(subject=subject, user_id=request.user.id)
+                .values_list("score", flat=True)
+                .first()
+            )
+        if score is None:
             return JsonResponse({"error": "Choose a rating from 1 to 5."}, status=400)
         # Stars-only reviews are allowed (empty text).
     elif not text:
