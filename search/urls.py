@@ -6,11 +6,13 @@ app_name = "search"
 
 urlpatterns = [
     path("search/suggest/", views.search_suggest, name="suggest"),  # step222
+    path("search/place-suggest/", views.place_suggest, name="place_suggest"),
     path("", views.home, name="home"),
     path("rerank/", views.rerank_top_picks, name="rerank_top_picks"),
     path("location/", views.save_location, name="save_location"),
     path("search/", views.index, name="index"),
     path("search/panel/", views.place_panel, name="place_panel"),
+    path("search/market-calendar/", views.market_calendar, name="market_calendar"),
     path(
         "restaurant/<str:place_id>/", views.restaurant_detail, name="restaurant_detail"
     ),

@@ -68,6 +68,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "nycfood.middleware.NoStoreForSignedInUsersMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -124,12 +125,11 @@ DATABASE_ROUTERS = ["nycfood.routers.UsersRouter", "community.router.CommunityRo
 # on the signup form (enforced by UserCreationForm).
 AUTH_PASSWORD_VALIDATORS = []
 
-# The default ModelBackend silently refuses to authenticate an inactive user,
-# which means our own "please confirm your email" message on LoginForm never
-# gets a chance to show (it falls back to Django's generic bad-login error
-# instead). AllowAllUsersModelBackend authenticates regardless of is_active
-# and leaves that check to the login form, where our message lives.
-AUTHENTICATION_BACKENDS = ["django.contrib.auth.backends.AllowAllUsersModelBackend"]
+# Default ModelBackend: inactive (unverified) users get the same generic
+# invalid-login error as a wrong password, so login is not a password oracle
+# for unverified accounts (Testing Party #210).
+# Ours only adds logging in with an email address; the rest is unchanged.
+AUTHENTICATION_BACKENDS = ["accounts.backends.EmailOrUsernameBackend"]
 
 
 # Internationalization
@@ -153,6 +153,9 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 # User-uploaded files (profile pictures). Served by Django only in DEBUG/dev.
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+# Align with .platform/nginx/conf.d/upload_size.conf (Testing Party #177).
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field

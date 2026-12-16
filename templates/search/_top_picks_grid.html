@@ -9,7 +9,7 @@
         loading="lazy"
         onerror="this.onerror=null;this.src='{{ fallback_img|escapejs }}';">
       <span class="top-pick-card__rank">#{{ forloop.counter }}</span>
-      {% if pick.health is not None %}<span class="hp-tag hp-tag--{% if pick.health >= 70 %}hi{% elif pick.health >= 40 %}mid{% else %}lo{% endif %}" title="AI health score from reviews (MiniLM), 0-100"><span class="hs-ring" style="--p:{{ pick.health }}"><span>{{ pick.health }}</span></span><span class="hs-word">Health+</span></span>{% endif %}
+      {% if pick.health is not None %}<span class="hp-tag hp-tag--{% if pick.health >= 70 %}hi{% elif pick.health >= 40 %}mid{% else %}lo{% endif %}" title="Top Picks health score, including your check-in when available"><span class="hs-ring" style="--p:{{ pick.health }}"><span>{{ pick.health }}</span></span><span class="hs-word">Health+</span></span>{% endif %}
     </div>
     <div class="top-pick-card__body">
       <div class="top-pick-card__tags">

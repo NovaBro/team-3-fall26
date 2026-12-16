@@ -1,10 +1,13 @@
 import json
+from io import BytesIO
 
 from django import forms
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import InMemoryUploadedFile
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
+from PIL import Image, ImageOps
 
 from accounts.goal_icons import ENERGY_ICONS, MOOD_ICONS, goal_icon, icon
 from accounts.models import MoodLog, UserProfile
@@ -19,6 +22,12 @@ from search.profile_options import (
     parse_foods,
 )
 from search.recommend import bmi
+
+# Phone photos are often 2–8 MB; keep under the nginx 10 MB ceiling (#177).
+PROFILE_PICTURE_MAX_BYTES = 8 * 1024 * 1024
+# Broad input limits for catching measurement typos in the profile form.
+PROFILE_BMI_MIN = 5
+PROFILE_BMI_MAX = 250
 
 FOOD_CHOICES_JSON = json.dumps([option.label for option in FOOD_OPTIONS])
 POPULAR_JSON = json.dumps(list(POPULAR_FOODS))
@@ -94,13 +103,21 @@ def _food_labels(value):
 
 
 class LoginForm(AuthenticationForm):
+    """Login form.
+
+    Intentionally uses the default invalid-login message for inactive
+    accounts too (no custom ``inactive`` copy). A distinct "confirm your
+    email" error would reveal that the password was correct (#210).
+    """
+
     error_messages = {
         **AuthenticationForm.error_messages,
-        "inactive": (
-            "Please confirm your email before logging in — "
-            "check your inbox for the link."
-        ),
+        "invalid_login": "Please enter a correct username or email and password.",
     }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["username"].label = "Username or email"
 
 
 class SignupForm(UserCreationForm):
@@ -130,6 +147,12 @@ class SignupForm(UserCreationForm):
         return email
 
 
+class ResendVerificationForm(forms.Form):
+    email = forms.EmailField(
+        label="Email address", widget=forms.EmailInput(attrs={"autocomplete": "email"})
+    )
+
+
 class UserProfileForm(forms.ModelForm):
     email = forms.EmailField(required=False, label="Email address")
 
@@ -140,8 +163,8 @@ class UserProfileForm(forms.ModelForm):
             self.fields["email"].initial = user.email
             self.fields["first_name"].initial = user.first_name
             self.fields["last_name"].initial = user.last_name
-        value = bmi(self.instance.weight_lbs, self.instance.height_in)
-        self.fields["bmi"].initial = f"{value:.1f}" if value else ""
+        value = self._profile_bmi(self.instance.weight_lbs, self.instance.height_in)
+        self.fields["bmi"].initial = f"{value:.1f}" if value is not None else ""
         # Older free-text values: show what we can match; list the rest.
         for field in ("favorite_foods", "disliked_foods"):
             saved = getattr(self.instance, field, "") or ""
@@ -218,17 +241,23 @@ class UserProfileForm(forms.ModelForm):
         help_text="25 or more leans your picks to lighter meals, unless you "
         "pick Muscle gain.",
         widget=forms.TextInput(
-            attrs={"readonly": "readonly", "tabindex": "-1", "placeholder": "—"}
+            attrs={
+                "readonly": "readonly",
+                "tabindex": "-1",
+                "placeholder": "—",
+                "data-bmi-min": PROFILE_BMI_MIN,
+                "data-bmi-max": PROFILE_BMI_MAX,
+            }
         ),
     )
     height_in = forms.FloatField(
         required=False,
-        min_value=1,
+        min_value=12,
         max_value=96,
         label="Height (in)",
         error_messages={
             "invalid": "Height must be a number.",
-            "min_value": "Height must be at least 1 inch.",
+            "min_value": "Height must be at least 12 inches.",
             "max_value": "Height must be 96 inches or less.",
         },
     )
@@ -305,8 +334,31 @@ class UserProfileForm(forms.ModelForm):
         keys = self.cleaned_data.get("allergies") or []
         return ", ".join(ALLERGY_LABELS[key] for key in keys)
 
+    def _profile_bmi(self, weight, height):
+        weight_field = self.fields["weight_lbs"]
+        height_field = self.fields["height_in"]
+        if (
+            weight is None
+            or height is None
+            or not weight_field.min_value <= weight <= weight_field.max_value
+            or not height_field.min_value <= height <= height_field.max_value
+        ):
+            return None
+        value = bmi(weight, height)
+        return value if PROFILE_BMI_MIN <= value <= PROFILE_BMI_MAX else None
+
     def clean(self):
         cleaned = super().clean()
+        weight = cleaned.get("weight_lbs")
+        height = cleaned.get("height_in")
+        if (
+            weight is not None
+            and height is not None
+            and self._profile_bmi(weight, height) is None
+        ):
+            self.add_error(
+                None, "Check the weight and height. Enter pounds and inches."
+            )
         liked = set(filter(None, (cleaned.get("favorite_foods") or "").split(", ")))
         disliked = set(filter(None, (cleaned.get("disliked_foods") or "").split(", ")))
         both = sorted(liked & disliked)
@@ -327,6 +379,51 @@ class UserProfileForm(forms.ModelForm):
         ):
             raise forms.ValidationError("An account with this email already exists.")
         return email
+
+    def clean_picture(self):
+        """Re-encode uploads so GPS EXIF cannot leak (#209); enforce size (#177)."""
+        picture = self.cleaned_data.get("picture")
+        if not picture or not hasattr(picture, "read"):
+            return picture
+        if getattr(picture, "size", 0) > PROFILE_PICTURE_MAX_BYTES:
+            raise forms.ValidationError(
+                "Profile picture must be 8 MB or smaller. Try a smaller photo."
+            )
+        try:
+            image = Image.open(picture)
+            image = ImageOps.exif_transpose(image)
+            # Drop all EXIF (including GPS) by saving a fresh RGB JPEG/PNG.
+            if image.mode not in ("RGB", "L"):
+                image = image.convert("RGB")
+            buffer = BytesIO()
+            fmt = "JPEG"
+            content_type = "image/jpeg"
+            name = "profile.jpg"
+            if (getattr(picture, "content_type", "") or "").endswith("png") or (
+                getattr(picture, "name", "") or ""
+            ).lower().endswith(".png"):
+                fmt = "PNG"
+                content_type = "image/png"
+                name = "profile.png"
+                if image.mode == "L":
+                    image = image.convert("RGB")
+            if fmt == "JPEG":
+                if image.mode != "RGB":
+                    image = image.convert("RGB")
+                image.save(buffer, format=fmt, quality=85)
+            else:
+                image.save(buffer, format=fmt)
+            buffer.seek(0)
+        except OSError as exc:
+            raise forms.ValidationError("Upload an image file.") from exc
+        return InMemoryUploadedFile(
+            buffer,
+            field_name="picture",
+            name=name,
+            content_type=content_type,
+            size=buffer.getbuffer().nbytes,
+            charset=None,
+        )
 
 
 class IconScaleWidget(forms.RadioSelect):

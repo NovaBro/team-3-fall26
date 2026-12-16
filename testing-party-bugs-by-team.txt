@@ -1,0 +1,50 @@
+Testing Party bugs by team / individual (15 reports)
+====================================================
+Only Team 1 and Team 4 self-identified a team number on their issues.
+The other three groups are individual reporters who did not name a team.
+Recorded 2026-12-01. Upstream: gcivil-nyu-org/team-3-fall26
+
+Team 1 — Simon Savine (@simonsavine)
+------------------------------------
+1. #200  Healthy Eats review hides its star rating
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/200
+2. #201  After "Post reply", panel jumps to Overview / reply looks missing
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/201
+3. #196  Non-image "profile picture" still shows "Profile updated"
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/196
+
+Team 4 — Sumisha Mohan (@Sumisha4)
+----------------------------------
+1. #207  MenuStat matches wrong chain menus (drives bad scores)
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/207
+2. #203  Borough filter returns restaurants from other boroughs
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/203
+3. #205  "What to order" recommends a kids'-menu yogurt at McDonald's
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/205
+
+Individual — Divyansh Maurya (@divyanshmaurya)
+---------------------------------------------
+1. #175  Signed-out visitors can create/rename places via GET
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/175
+2. #187  Confirming email can log you into someone else's account
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/187
+3. #176  Signed-out visitors can trigger billable Google Places calls
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/176
+
+Individual — @hrb9339
+---------------------
+1. #192  Anyone can attach photos to someone else's comment
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/192
+2. #193  Any place worldwide (e.g. Eiffel Tower) can be added as an NYC restaurant
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/193
+3. #185  Unverified signup permanently locks the email (no resend)
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/185
+
+Individual — Rakshit Dongre (@rxd5484)
+--------------------------------------
+1. #211  "Not interested" places reappear after mood change
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/211
+2. #212  Liked status lost after mood change
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/212
+3. #214  Health+ score only updates after a full page refresh
+         https://github.com/gcivil-nyu-org/team-3-fall26/issues/214

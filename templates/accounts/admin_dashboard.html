@@ -10,6 +10,7 @@
   <a href="{% url 'accounts:admin_dashboard' %}"{% if active_tab == "overview" %} aria-current="page"{% endif %}>Overview</a>
   <a href="{% url 'accounts:admin_dashboard' %}?tab=users"{% if active_tab == "users" %} aria-current="page"{% endif %}>Accounts</a>
   <a href="{% url 'accounts:admin_dashboard' %}?tab=comments"{% if active_tab == "comments" %} aria-current="page"{% endif %}>Comments</a>
+  <a href="{% url 'accounts:admin_dashboard' %}?tab=reports"{% if active_tab == "reports" %} aria-current="page"{% endif %}>Reports{% if open_report_count %} ({{ open_report_count }}){% endif %}</a>
 </nav>
 
 {% if active_tab == "overview" %}
@@ -17,6 +18,7 @@
     <article class="form-section"><h2>Registered accounts</h2><p class="admin-stat">{{ user_count }}</p></article>
     <article class="form-section"><h2>Active accounts</h2><p class="admin-stat">{{ active_user_count }}</p></article>
     <article class="form-section"><h2>Community comments</h2><p class="admin-stat">{{ comment_count }}</p></article>
+    <article class="form-section"><h2>Open reports</h2><p class="admin-stat"><a href="{% url 'accounts:admin_dashboard' %}?tab=reports">{{ open_report_count }}</a></p></article>
     {% comment %}
     <article class="form-section"><h2>Community ratings</h2><p class="admin-stat">{{ rating_count }}</p></article>
     {% endcomment %}
@@ -35,7 +37,7 @@
     {% if user_page.object_list %}
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Account</th><th>Name</th><th>Email</th><th>Status</th><th>Joined</th><th>Comments</th><th>Ratings</th></tr></thead>
+          <thead><tr><th>Account</th><th>Name</th><th>Email</th><th>Status</th><th>Joined</th><th>Comments</th><th>Ratings</th><th></th></tr></thead>
           <tbody>
             {% for row in user_rows %}
               {% with account=row.account %}
@@ -47,6 +49,21 @@
                 <td>{{ account.date_joined|date:"N j, Y" }}</td>
                 <td>{{ row.activity.comments }}</td>
                 <td>{{ row.activity.ratings }}</td>
+                <td>
+                  {% if not account.is_active %}
+                    <form method="post" action="{% url 'accounts:admin_reactivate_user' account.pk %}" onsubmit="return confirm('Reactivate {{ account.username|escapejs }}?');">
+                      {% csrf_token %}
+                      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                      <button type="submit" class="nav-link-button">Reactivate</button>
+                    </form>
+                  {% elif account.pk != request.user.pk and not account.is_superuser %}
+                    <form method="post" action="{% url 'accounts:admin_suspend_user' account.pk %}" onsubmit="return confirm('Suspend {{ account.username|escapejs }}? They will not be able to log in.');">
+                      {% csrf_token %}
+                      <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                      <button type="submit" class="nav-link-button">Suspend</button>
+                    </form>
+                  {% endif %}
+                </td>
               </tr>
               {% endwith %}
             {% endfor %}
@@ -63,6 +80,85 @@
         {% if user_page.has_next %}<a href="?tab=users&q={{ query|urlencode }}&page={{ user_page.next_page_number }}">Next</a>{% endif %}
       </nav>
     {% endif %}
+  {% endif %}
+{% elif active_tab == "reports" %}
+  <h2>Reported content</h2>
+  <nav class="filters" aria-label="Report status">
+    <a href="?tab=reports&status=open"{% if report_status == "open" %} aria-current="page"{% endif %}>Open</a> ·
+    <a href="?tab=reports&status=resolved"{% if report_status == "resolved" %} aria-current="page"{% endif %}>Resolved</a> ·
+    <a href="?tab=reports&status=dismissed"{% if report_status == "dismissed" %} aria-current="page"{% endif %}>Dismissed</a> ·
+    <a href="?tab=reports&status=all"{% if report_status == "all" %} aria-current="page"{% endif %}>All</a>
+  </nav>
+  {% if admin_reports %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Reported item</th><th>Author</th><th>Place</th><th>Reason</th><th>Reported by</th><th>Status</th><th></th></tr></thead>
+        <tbody>
+          {% for item in admin_reports %}
+            {% with report=item.report %}
+            <tr>
+              <td>
+                {% if report.comment %}
+                  {{ report.comment.text|truncatechars:300|linebreaksbr }}
+                {% elif report.photo and report.photo.image %}
+                  <a href="{{ report.photo.image.url }}" target="_blank" rel="noopener"><img src="{{ report.photo.image.url }}" alt="Reported photo" width="96"></a>
+                {% endif %}
+                {% if item.open_count > 1 %}<br><small class="muted">{{ item.open_count }} open reports</small>{% endif %}
+              </td>
+              <td>
+                {% if item.author_id %}<a href="{% url 'accounts:admin_user_detail' item.author_id %}">{{ item.author }}</a>{% else %}{{ item.author }}{% endif %}
+                {% if item.author_suspended %}
+                  <br><small class="muted">Suspended</small>
+                  <form method="post" action="{% url 'accounts:admin_reactivate_user' item.author_id %}" onsubmit="return confirm('Reactivate {{ item.author|escapejs }}?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" class="nav-link-button">Reactivate author</button>
+                  </form>
+                {% endif %}
+              </td>
+              <td>{{ report.subject.name|default:report.subject.key }}</td>
+              <td>{{ report.get_reason_display }}{% if report.details %}<br><small class="muted">{{ report.details }}</small>{% endif %}</td>
+              <td>{{ item.reporter }}<br><small class="muted">{{ report.created_at|date:"N j, Y, P" }}</small></td>
+              <td>{{ report.get_status_display }}{% if item.resolved_by %}<br><small class="muted">by {{ item.resolved_by }}</small>{% endif %}</td>
+              <td>
+                {% if report.status == "open" %}
+                  <form method="post" action="{% url 'accounts:admin_report_action' report.pk %}" onsubmit="return confirm('Delete this {% if report.comment %}comment{% else %}photo{% endif %}? This cannot be undone.');">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="delete">
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" class="nav-link-button">Delete {% if report.comment %}comment{% else %}photo{% endif %}</button>
+                  </form>
+                  <form method="post" action="{% url 'accounts:admin_report_action' report.pk %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="dismiss">
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" class="nav-link-button">Dismiss</button>
+                  </form>
+                  {% if not item.author_suspended %}
+                  <form method="post" action="{% url 'accounts:admin_report_action' report.pk %}" onsubmit="return confirm('Suspend {{ item.author|escapejs }}? They will not be able to log in.');">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="suspend">
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" class="nav-link-button">Suspend author</button>
+                  </form>
+                  {% endif %}
+                {% endif %}
+              </td>
+            </tr>
+            {% endwith %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">No {% if report_status != "all" %}{{ report_status }} {% endif %}reports.</p>
+  {% endif %}
+  {% if report_page.has_other_pages %}
+    <nav class="pagination" aria-label="Report pages">
+      {% if report_page.has_previous %}<a href="?tab=reports&status={{ report_status }}&page={{ report_page.previous_page_number }}">Previous</a>{% endif %}
+      <span>Page {{ report_page.number }} of {{ report_page.paginator.num_pages }}</span>
+      {% if report_page.has_next %}<a href="?tab=reports&status={{ report_status }}&page={{ report_page.next_page_number }}">Next</a>{% endif %}
+    </nav>
   {% endif %}
 {% else %}
   <h2>Community comments</h2>

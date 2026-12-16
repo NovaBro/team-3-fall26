@@ -4,6 +4,9 @@ import re
 
 BOROUGHS = ("Manhattan", "Brooklyn", "Queens", "Bronx", "Staten Island")
 ZIP_RE = re.compile(r"\b(\d{5})(?:-\d{4})?\b")
+ADDRESS_POSTAL_RE = re.compile(
+    r",\s*([A-Z]{2})\s+(\d{5})(?:-\d{4})?(?:,\s*(?:USA|United States))?\s*$"
+)
 
 # ZIP prefix -> borough, for addresses Google gives no borough for.
 ZIP_BOROUGHS = (
@@ -37,6 +40,12 @@ def zip_from_address(address):
     return matches[-1] if matches else ""
 
 
+def state_zip_from_address(address):
+    """Read a US state and ZIP from the end of a formatted address."""
+    match = ADDRESS_POSTAL_RE.search(address or "")
+    return match.groups() if match else ("", "")
+
+
 def address_component(components, kind):
     """``longText`` of the first Google address component of ``kind``."""
     return next(
@@ -50,9 +59,12 @@ def address_component(components, kind):
 
 
 def borough_for_place(components, zipcode=""):
-    """Borough from Google address components, else from the ZIP code."""
-    for kind in ("sublocality_level_1", "sublocality", "locality"):
+    """Prefer a borough-level component to the ZIP and a generic city name."""
+    for kind in ("sublocality_level_1", "sublocality"):
         name = address_component(components, kind).casefold()
         if name in SUBLOCALITY_BOROUGHS:
             return SUBLOCALITY_BOROUGHS[name]
-    return borough_for_zip(zipcode)
+    locality = address_component(components, "locality").casefold()
+    if locality == "new york":
+        return borough_for_zip(zipcode) or "Manhattan"
+    return SUBLOCALITY_BOROUGHS.get(locality) or borough_for_zip(zipcode)

@@ -1,3 +1,5 @@
+from datetime import UTC, date, datetime
+
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
@@ -98,3 +100,25 @@ class CheckInLogEditTests(TestCase):
         response = self.client.get(reverse("accounts:profile"))
         self.assertContains(response, "Check-in log")
         self.assertContains(response, 'class="checkin-edit-btn"')
+
+    def test_log_displays_new_york_date_and_time_in_winter_and_summer(self):
+        for stored, local_date, display in (
+            (
+                datetime(2026, 11, 26, 1, 19, tzinfo=UTC),
+                date(2026, 11, 25),
+                "Nov. 25, 8:19 p.m.",
+            ),
+            (
+                datetime(2026, 7, 26, 0, 19, tzinfo=UTC),
+                date(2026, 7, 25),
+                "July 25, 8:19 p.m.",
+            ),
+        ):
+            with self.subTest(stored=stored):
+                MoodLog.objects.filter(pk=self.log.pk).update(
+                    created_at=stored, log_date=local_date
+                )
+                response = self.client.get(reverse("accounts:profile"))
+                self.assertContains(response, display)
+                self.log.refresh_from_db()
+                self.assertEqual(self.log.created_at, stored)

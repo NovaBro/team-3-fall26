@@ -1,12 +1,14 @@
 import hashlib
 import logging
+import math
 from collections import Counter
 from datetime import datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib import messages
+from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
@@ -19,14 +21,18 @@ from django.db.models import (
     F,
     IntegerField,
     Q,
+    Value,
     When,
+    Window,
 )
-from django.db.models.functions import Mod
-from django.http import Http404, JsonResponse, QueryDict
+from django.db.models.functions import Coalesce, Lower, Mod, NullIf, RowNumber, Trim
+from django.http import Http404, HttpResponseBadRequest, JsonResponse, QueryDict
 from django.shortcuts import redirect, render
+from django.utils.dateparse import parse_time
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.urls import reverse
-from django.views.decorators.http import require_POST
+from django.views.decorators.vary import vary_on_headers
+from django.views.decorators.http import require_GET, require_POST
 
 from accounts.checkin import DEFAULT_HEADLINE, picker_context, todays_log
 from assistant.recommend import personalized_picks
@@ -43,7 +49,7 @@ from community.models import (
     UserRating,
 )
 from restaurants.diet_filters import ALLERGY_CHOICES, HOMEPAGE_DIET_CHOICES
-from restaurants.places import PlacesError
+from restaurants.places import PlacesError, distance_m, locate_place, outside_nyc_bounds
 from search import ai_scores, find_food, menu_estimate, reason_writer, what_to_order
 from search.cook_at_home import (
     cook_at_home_picks,
@@ -63,6 +69,7 @@ from search.forms import (
     GROCERY,
     RESTAURANT,
     SAVED,
+    SORT_DEFAULT_DIR,
     STORE_TYPE_CHOICES,
     FindFoodForm,
 )
@@ -134,6 +141,26 @@ def _load_top_picks_pool(user_id, boro, seed):
     return cache.get(_top_picks_pool_cache_key(user_id, boro, seed))
 
 
+def _sort_menu(current_sort, current_dir):
+    """Options for the Search "Sort by" menu, with the chosen one marked."""
+    from search.forms import SORT_MENU
+
+    menu = [
+        {
+            "sort": sort,
+            "dir": direction,
+            "label": label,
+            "on": sort == current_sort and direction == current_dir,
+        }
+        for sort, direction, label in SORT_MENU
+    ]
+    chosen = next((item for item in menu if item["on"]), None)
+    if chosen is None:
+        # e.g. distance far-first from an old link: name the field only.
+        chosen = next((item for item in menu if item["sort"] == current_sort), menu[0])
+    return {"items": menu, "label": chosen["label"]}
+
+
 def index(request):
     """Find food: farmers markets, grocery stores and restaurants on one map."""
     data = request.GET.copy()
@@ -155,9 +182,31 @@ def index(request):
         "location": None,
         "store_types": STORE_TYPE_CHOICES,
         "diet_pills": HOMEPAGE_DIET_CHOICES,
+        "health_thresholds": find_food.available_health_thresholds(
+            data.get("min_health", "")
+        ),
+        "home_back_url": _search_home_back_url(request.GET),
+        "sort_default_dirs": SORT_DEFAULT_DIR,
+        "current_sort": data.get("sort")
+        or ("distance" if data.get("lat") or data.get("zip") else "health"),
+        "current_dir": data.get("dir")
+        or SORT_DEFAULT_DIR.get(
+            data.get("sort")
+            or ("distance" if data.get("lat") or data.get("zip") else "health"),
+            "desc",
+        ),
+        "location_from_zip": False,
+        "location_label": "",
     }
     if form.is_valid():
         context.update(_find_food(form))
+        context["current_sort"] = form.cleaned_data["sort"]
+        context["current_dir"] = form.cleaned_data["dir"]
+        context["location_from_zip"] = form.cleaned_data.get("location_from_zip", False)
+        context["location_label"] = form.cleaned_data.get("location_label", "")
+        context["sort_menu"] = _sort_menu(
+            context["current_sort"], context["current_dir"]
+        )
         # 89: liked = favorite heart on the list rows.
         if request.user.is_authenticated:
             _liked = set(
@@ -184,7 +233,7 @@ def _find_food(form):
     markets = find_food.near(markets, lat, lng, radius_m)
     stores = find_food.near(stores, lat, lng, radius_m)
 
-    restaurants, rows = [], None
+    restaurants = []
     if RESTAURANT in types:
         if google:
             try:
@@ -192,54 +241,26 @@ def _find_food(form):
             except PlacesError as exc:
                 error = str(exc)
         else:
-            rows = find_food.restaurant_rows(data)
+            restaurants = [
+                find_food.restaurant_item(row)
+                for row in find_food.restaurant_rows(data)
+            ]
             if lat is not None:
-                # Saved restaurants carry coordinates, so sort them by distance.
-                restaurants = find_food.near(
-                    [find_food.restaurant_item(row) for row in rows],
-                    lat,
-                    lng,
-                    radius_m,
-                )
-                rows = None
-                # 66: health order: highest score first, even near you.
-                from community.models import HealthScore as _HS
-
-                _sc = dict(
-                    _HS.objects.filter(
-                        place_id__in=[r.get("place_id") for r in restaurants]
-                    ).values_list("place_id", "score")
-                )
-                restaurants.sort(key=lambda r: -(_sc.get(r.get("place_id")) or -1))
+                restaurants = find_food.near(restaurants, lat, lng, radius_m)
     if form.google_only_filters_ignored:
         notes.append("The open-now filter only applies to live Google results.")
 
-    if rows is not None:
-        chain = find_food.Chain(
-            (rows, find_food.restaurant_item),
-            (markets, _same),
-            (stores, _same),
-        )
-    else:
-        chain = find_food.Chain((restaurants, _same), (markets, _same), (stores, _same))
-    page_obj = Paginator(chain, PAGE_SIZE).get_page(form.data.get("page"))
+    combined = restaurants + markets + stores
+    find_food.set_distances(combined, lat, lng)
+    find_food.attach_health_scores(combined)
+    combined = find_food.sort_items(combined, data["sort"], data["dir"])
+
+    page_obj = Paginator(combined, PAGE_SIZE).get_page(form.data.get("page"))
     items = list(page_obj.object_list)
     resolve(items, fetch=True)
-    find_food.set_distances(items, lat, lng)
-    # 49: MiniLM health score (0-100) for restaurants already scored.
+    # 72: goal tags (same names and bars as Top picks; stored scores only).
     ids = [i["place_id"] for i in items if i.get("place_id")]
     if ids:
-        from community.models import HealthScore
-
-        scores = dict(
-            HealthScore.objects.filter(place_id__in=ids).values_list(
-                "place_id", "score"
-            )
-        )
-        for i in items:
-            score = scores.get(i.get("place_id"))
-            i["health"] = round(score * 100) if score is not None else None
-        # 72: goal tags (same names and bars as Top picks; stored scores only).
         from search.recommend import GOAL_TAG_MIN, GOAL_TAG_MIN_BY_GOAL, GOAL_TAGS
 
         goal_rows = dict(
@@ -260,23 +281,17 @@ def _find_food(form):
             i["tags"] = [label for _v, label in fits[:2]]
 
     on_map = {}
-    restaurants_on_map = (
-        [find_food.restaurant_item(row) for row in rows]
-        if rows is not None
-        else restaurants
-    )
-    for item in [*items, *restaurants_on_map, *markets, *stores]:
+    for item in combined:
         if item["lat"] is not None:
             on_map.setdefault(item["key"], find_food.map_point(item))
 
-    restaurant_count = chain.lengths()[0]
     return {
         "page_obj": page_obj,
         "items": items,
         "map_points": list(on_map.values()),
         "result_points": [find_food.map_point(item) for item in items],
         "counts": {
-            RESTAURANT: restaurant_count if RESTAURANT in types else None,
+            RESTAURANT: len(restaurants) if RESTAURANT in types else None,
             FARMERS_MARKET: len(markets) if FARMERS_MARKET in types else None,
             GROCERY: len(stores) if GROCERY in types else None,
         },
@@ -284,13 +299,10 @@ def _find_food(form):
         "error": error,
         "notes": notes,
         "location": {"lat": lat, "lng": lng} if lat is not None else None,
+        "location_from_zip": bool(data.get("location_from_zip")),
         "avoiding_allergens": bool(data["avoid"]) and RESTAURANT in types,
         "allergy_options": ALLERGY_CHOICES,
     }
-
-
-def _same(item):
-    return item
 
 
 def _redirect_to_index(request, **defaults):
@@ -420,6 +432,14 @@ def _feedback_prefs(request):
     return build_feedback_prefs(explicit, star_ratings)
 
 
+def _pick_feedback_values(user_id, picks):
+    return dict(
+        RecommendationFeedback.objects.filter(
+            user_id=user_id, place_id__in=[pick["place_id"] for pick in picks]
+        ).values_list("place_id", "value")
+    )
+
+
 # Gyms and studios with a juice bar can be listed as restaurants, but they are
 # not places to eat out, so Top picks skip names with these whole words.
 NOT_A_RESTAURANT_NAME = r"\b(FITNESS|GYM|YOGA|PILATES)\b"
@@ -443,7 +463,9 @@ def _mood_boost_cuisines(mood_check_in):
     return set()
 
 
-def _build_candidate_pool(profile, prefs=None, seed="", boro="", mood_check_in=None):
+def _build_candidate_pool(
+    profile, prefs=None, seed="", boro="", mood_check_in=None, location=None
+):
     """Top picks candidates: the first POOL_SIZE places for a meal (rated
     PICK_MIN_RATING or better, or not rated yet) in the viewer's ranking, the
     same list Explore more shows, plus
@@ -470,6 +492,10 @@ def _build_candidate_pool(profile, prefs=None, seed="", boro="", mood_check_in=N
         if in_boro:
             rows = rows.filter(boro__iexact=in_boro)
         return rows.order_by(*RANK_ORDER)
+
+    if location is not None:
+        nearby = _with_location_distance(meal_places(), location)
+        return list(nearby.order_by("distance_squared", *RANK_ORDER)[:POOL_SIZE])
 
     # The first POOL_SIZE places, at most MAX_PER_CUISINE of one cuisine (so a
     # liked cuisine can't fill the list); short of places, the rest refill it.
@@ -593,7 +619,7 @@ def _claude_picks(request, count):
     return picks
 
 
-def _top_picks(request, count=3, boro=""):
+def _top_picks(request, count=3, boro="", location=None):
     """Return the top *count* picks.
 
     Logged-in users with a profile get Claude's ranking when it's available and
@@ -605,11 +631,13 @@ def _top_picks(request, count=3, boro=""):
     prefs = _feedback_prefs(request)
     mood_check_in = _mood_check_in_for(request)
     user_id = request.user.pk if request.user.is_authenticated else None
-    user_coords = user_latlng(request.user) if user_id is not None else None
+    user_coords = location or (
+        user_latlng(request.user) if user_id is not None else None
+    )
     user_lat = user_coords[0] if user_coords else None
     user_lng = user_coords[1] if user_coords else None
     hidden = prefs.hidden if prefs is not None else set()
-    picks = [] if boro else _claude_picks(request, count)
+    picks = [] if boro or location is not None else _claude_picks(request, count)
     picks = [pick for pick in picks if pick["place_id"] not in hidden]
     ranked_by_claude = bool(picks)
     if not ranked_by_claude:
@@ -619,16 +647,13 @@ def _top_picks(request, count=3, boro=""):
             _ranking_seed(request, boro),
             boro,
             mood_check_in=mood_check_in,
+            location=location,
         )
     if not picks:
         return []
     feedback_values = {}
     if user_id is not None:
-        feedback_values = dict(
-            RecommendationFeedback.objects.filter(
-                user_id=user_id, place_id__in=[p["place_id"] for p in picks]
-            ).values_list("place_id", "value")
-        )
+        feedback_values = _pick_feedback_values(user_id, picks)
 
     for pick in picks:
         google = pick["google"] = google_card(pick)
@@ -692,7 +717,7 @@ def _top_picks(request, count=3, boro=""):
         pick["place_lat"] = place_lat
         pick["place_lng"] = place_lng
         pick["score"] = score
-        pick["health"] = round(score)  # 94: adjusted score on the Top picks tag
+        pick["health"] = max(0, min(100, round(score)))  # 94: adjusted score, 0-100
         pick["reason_tags"] = tags
         pick["calorie_score"] = calorie
         pick["confidence"] = breakdown["confidence"]
@@ -703,15 +728,23 @@ def _top_picks(request, count=3, boro=""):
         pick["reasons"] = breakdown["reasons"]
         pick["allergy_warnings"] = breakdown["allergy_warnings"]
         pick["feedback"] = feedback_values.get(place_id, 0)
+        if location is not None and place_lat is not None and place_lng is not None:
+            # Explicit address searches should prioritize nearby candidates,
+            # even when no mood/energy check-in is active.
+            miles = distance_m(user_lat, user_lng, place_lat, place_lng) / 1609.344
+            # Proximity has three times the range of the usual ~100-point
+            # restaurant score. Its influence halves at one mile.
+            pick["score"] += 300.0 / (1.0 + miles)
 
     seed = _ranking_seed(request, boro)
-    _store_top_picks_pool(user_id, boro, seed, picks)
+    if location is None:
+        _store_top_picks_pool(user_id, boro, seed, picks)
 
     # With a mood check-in, rule-based scores (including mood/energy) win the
     # final order; Claude may still have shortlisted and attached ai_reason.
-    if ranked_by_claude and mood_check_in is None:
-        return _attach_photos(picks[:count])
-    return _attach_photos(pick_top(picks, count))
+    if ranked_by_claude and mood_check_in is None and location is None:
+        return picks[:count]
+    return pick_top(picks, count)
 
 
 def _attach_photos(picks):
@@ -861,6 +894,16 @@ TASTE_PULL = 3  # liked / favorite places sit about 3x earlier within a score
 MAX_PER_CUISINE = 5  # Top picks candidates: at most this many of one cuisine
 
 
+def _with_location_distance(rows, location):
+    """Approximate local distance for ordering NYC restaurants in SQL."""
+    lat, lng = location
+    north = F("latitude") - lat
+    east = (F("longitude") - lng) * math.cos(math.radians(lat))
+    return rows.filter(latitude__isnull=False, longitude__isnull=False).annotate(
+        distance_squared=north * north + east * east
+    )
+
+
 def _explore_rows(request=None, boro=""):
     """All restaurants for "Explore more", in the viewer's ranking: best DB
     score first; within a score, shuffled with the same daily per-viewer seed
@@ -872,19 +915,51 @@ def _explore_rows(request=None, boro=""):
     return _ranked_rows(multiplier, prefs, profile).order_by(*RANK_ORDER)
 
 
+def _one_per_chain(rows, shown_ids=(), order=RANK_ORDER):
+    shown_names = {
+        name.casefold()
+        for name in Restaurant.objects.filter(place_id__in=list(shown_ids))
+        .exclude(name="")
+        .values_list("name", flat=True)
+    }
+    if shown_names:
+        same_name = Q()
+        for name in shown_names:
+            same_name |= Q(name__iexact=name)
+        rows = rows.exclude(same_name)
+    # A nameless row is its own "chain", so such rows are never merged.
+    chain = Coalesce(NullIf(Lower(Trim("name")), Value("")), "place_id")
+    return (
+        rows.annotate(
+            branch_number=Window(
+                RowNumber(),
+                partition_by=chain,
+                order_by=order,
+            )
+        )
+        .filter(branch_number=1)
+        .order_by(*order)
+    )
+
+
 TOP_PICKS_SESSION_KEY = "top_picks_today"
 
 
-def _is_first_page(page):
-    """True for page 1, a missing page, or one Paginator would turn into 1."""
-    try:
-        return int(page or 1) <= 1
-    except (TypeError, ValueError):
-        return True
-
-
+@vary_on_headers("X-Explore-Page")
 def home(request):
     selected_boro = request.GET.get("boro", "").strip()
+    address = request.GET.get("address", "").strip()[:512]
+    address_error = ""
+    address_location = None
+    if address:
+        try:
+            match = locate_place(address)
+            if match:
+                address_location = (match["lat"], match["lng"])
+            else:
+                address_error = "We couldn't find that address in New York City."
+        except PlacesError:
+            address_error = "Address lookup is temporarily unavailable."
     borough_options = list(
         Restaurant.pool.exclude(boro="")
         .values_list("boro", flat=True)
@@ -896,20 +971,33 @@ def home(request):
     restaurant_rows = _explore_rows(request, selected_boro)
     if selected_boro:
         restaurant_rows = restaurant_rows.filter(boro__iexact=selected_boro)
-    # Top 3 picks – only on the first page so paginated browsing stays fast.
-    # With a borough selected, the picks come from that borough. Today's picks
-    # are left out of Explore more on every page, so each page shows 16 cards
-    # with no repeats: page 1 remembers them in the session for later pages.
+    # In-place pagination keeps the Top picks already visible in the browser.
+    # Full home visits render them at any Explore page.
+    explore_only = request.headers.get("X-Explore-Page") == "1"
     top_picks = []
     seed = _ranking_seed(request, selected_boro)
-    if _is_first_page(request.GET.get("page")):
-        top_picks = _top_picks(request, count=3, boro=selected_boro)
-        shown = [pick["place_id"] for pick in top_picks]
-        request.session[TOP_PICKS_SESSION_KEY] = {"seed": seed, "place_ids": shown}
+    if address_location is not None:
+        seed += f":{address_location}"
+    saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
+    if not explore_only or saved.get("seed") != seed:
+        picks = _top_picks(
+            request, count=3, boro=selected_boro, location=address_location
+        )
+        excluded_ids = [pick["place_id"] for pick in picks]
+        request.session[TOP_PICKS_SESSION_KEY] = {
+            "seed": seed,
+            "place_ids": excluded_ids,
+        }
+        if not explore_only and picks:
+            top_picks = _attach_photos(picks)
     else:
-        saved = request.session.get(TOP_PICKS_SESSION_KEY) or {}
-        shown = saved.get("place_ids", []) if saved.get("seed") == seed else []
-    restaurant_rows = restaurant_rows.exclude(place_id__in=shown)
+        excluded_ids = saved.get("place_ids", [])
+    restaurant_rows = restaurant_rows.exclude(place_id__in=excluded_ids)
+    order = RANK_ORDER
+    if address_location is not None:
+        restaurant_rows = _with_location_distance(restaurant_rows, address_location)
+        order = ("distance_squared", *RANK_ORDER)
+    restaurant_rows = _one_per_chain(restaurant_rows, excluded_ids, order)
     page_obj = Paginator(restaurant_rows, 16).get_page(request.GET.get("page"))
     restaurants = list(page_obj.object_list)
     liked = set()
@@ -946,7 +1034,10 @@ def home(request):
             "page_obj": page_obj,
             "borough_options": borough_options,
             "selected_boro": selected_boro,
+            "address": address,
+            "address_error": address_error,
             "top_picks": top_picks,
+            "has_top_picks": bool(excluded_ids),
             "picks_date": _today(),
             "personalized_picks": personalized_picks,
             "top_picks_subtitle": _top_picks_subtitle(personalized_picks, today_mood),
@@ -965,7 +1056,7 @@ def home(request):
 
 
 def _apply_mood_overlay_to_pool(pool, mood_check_in, user_lat=None, user_lng=None):
-    """Return copies of cached picks with score/tags refreshed via mood_overlay."""
+    """Refresh the cached picks' ranking score, Health+ badge and mood tags."""
     refreshed = []
     for raw in pool:
         pick = dict(raw)
@@ -982,6 +1073,7 @@ def _apply_mood_overlay_to_pool(pool, mood_check_in, user_lat=None, user_lng=Non
         )
         base = float(pick.get("base_score") or 0.0)
         pick["score"] = base + delta
+        pick["health"] = max(0, min(100, round(pick["score"])))
         base_tags = list(pick.get("base_reason_tags") or [])
         pick["reason_tags"] = list(dict.fromkeys([*base_tags, *mood_tags]))
         refreshed.append(pick)
@@ -1043,6 +1135,12 @@ def rerank_top_picks(request):
         # Cold cache: rebuild once via the full path, then reload.
         _top_picks(request, count=3, boro=selected_boro)
         pool = _load_top_picks_pool(user_id, selected_boro, seed)
+    # Drop places marked Not interested since the pool was cached (#211).
+    prefs = _feedback_prefs(request)
+    hidden = prefs.hidden if prefs is not None else set()
+    if pool and hidden:
+        pool = [pick for pick in pool if pick.get("place_id") not in hidden]
+        _store_top_picks_pool(user_id, selected_boro, seed, pool)
     today_mood = _mood_check_in_for(request)
     user_coords = user_latlng(request.user)
     user_lat = user_coords[0] if user_coords else None
@@ -1052,6 +1150,10 @@ def rerank_top_picks(request):
         top_picks = _attach_photos(pick_top(scored, 3))
     else:
         top_picks = []
+    # The cached ranking may predate a Like or unlike. Render the saved state.
+    feedback_values = _pick_feedback_values(user_id, top_picks)
+    for pick in top_picks:
+        pick["feedback"] = feedback_values.get(pick["place_id"], 0)
     request.session[TOP_PICKS_SESSION_KEY] = {
         "seed": seed,
         "place_ids": [pick["place_id"] for pick in top_picks],
@@ -1217,19 +1319,39 @@ def _reason_blurb(place_id, restaurant=None, place=None):
     return text
 
 
+def _home_back_url(boro, page):
+    url = reverse("search:home")
+    params = {key: value for key, value in (("boro", boro), ("page", page)) if value}
+    return f"{url}?{urlencode(params)}" if params else url
+
+
+def _search_home_back_url(params):
+    if params.get("from") == "home":
+        return _home_back_url(params.get("home_boro"), params.get("home_page"))
+    return ""
+
+
 def _back_link(request):
     """Where "Back" on a detail page goes: Top picks if we came from there."""
     # 168: back to the same search (filters kept).
     back = request.GET.get("back", "")
+    if not back and request.GET.get("from") != "home":
+        # Keyboard navigation may open the detail URL without a back parameter.
+        referer = request.headers.get("Referer", "")
+        if url_has_allowed_host_and_scheme(referer, allowed_hosts={request.get_host()}):
+            source = urlsplit(referer)
+            back = urlunsplit(("", "", source.path, source.query, ""))
     if back.startswith("/search/") and url_has_allowed_host_and_scheme(
         back, allowed_hosts={request.get_host()}
     ):
+        home_url = _search_home_back_url(QueryDict(urlsplit(back).query))
+        if home_url:
+            return home_url, "Back to Top picks", True
         return back, "Back to search", False
     if request.GET.get("from") != "home":
         return reverse("search:index"), "Back to search", False
-    params = {key: request.GET[key] for key in ("boro", "page") if request.GET.get(key)}
-    url = reverse("search:home")
-    return (f"{url}?{urlencode(params)}" if params else url), "Back to Top picks", True
+    url = _home_back_url(request.GET.get("boro"), request.GET.get("page"))
+    return url, "Back to Top picks", True
 
 
 GOOGLE_MISS_SECONDS = 600  # after a failed fetch, wait before trying again
@@ -1284,14 +1406,50 @@ def _restaurant_or_404(place_id, fetch=False):
     restaurant = Restaurant.objects.filter(place_id=place_id).first()
     if restaurant is None and fetch and _fetch_place(place_id):
         restaurant = Restaurant.objects.filter(place_id=place_id).first()
-    if restaurant is None:
+    if restaurant is None or outside_nyc_bounds(
+        restaurant.latitude, restaurant.longitude
+    ):
         raise Http404("Restaurant not found")
     return restaurant
+
+
+def _viewer_health_score(request, restaurant):
+    """The 0-100 Health score for this viewer, as the restaurant page shows it.
+
+    Only stored Google data is read (no fetch), so opening a side panel stays
+    cheap. Returns None if the place cannot be scored.
+    """
+    place = (
+        PlaceEnrichment.objects.filter(kind=GOOGLE_KIND, place_id=restaurant.place_id)
+        .prefetch_related("reviews")
+        .first()
+    )
+    viewer_coords = user_latlng(request.user) if request.user.is_authenticated else None
+    score, _tags, _breakdown = score_for_place(
+        restaurant,
+        place,
+        profile=_profile_for(request),
+        feedback=_feedback_prefs(request),
+        mood_check_in=_mood_check_in_for(request),
+        user_lat=viewer_coords[0] if viewer_coords else None,
+        user_lng=viewer_coords[1] if viewer_coords else None,
+    )
+    return max(0, min(100, round(score)))
 
 
 def restaurant_detail(request, place_id):
     restaurant = _restaurant_or_404(place_id, fetch=True)
     place = _place_for_detail(place_id)
+    address = restaurant.address.strip() or (
+        place.formatted_address.strip() if place else ""
+    )
+    if not address:
+        parts = (
+            restaurant.street.strip(),
+            restaurant.boro.strip(),
+            restaurant.zipcode.strip(),
+        )
+        address = ", ".join(filter(None, parts))
     menu_picks, menustat_name = top_low_calorie_meals(restaurant.name, limit=5)
     back_url, back_label, from_top_picks = _back_link(request)
     viewer_coords = user_latlng(request.user) if request.user.is_authenticated else None
@@ -1311,9 +1469,7 @@ def restaurant_detail(request, place_id):
         {
             "place_id": place_id,
             "name": restaurant.name,
-            "boro": restaurant.boro,
-            "street": restaurant.street,
-            "zipcode": restaurant.zipcode,
+            "address": address,
             "cuisine": restaurant.cuisine,
             "score_chips": __import__(
                 "search.score_chips", fromlist=["build_chips"]
@@ -1322,7 +1478,7 @@ def restaurant_detail(request, place_id):
             "place": place,
             "menu_picks": menu_picks,
             "menustat_name": menustat_name,
-            "healthiness_score": healthiness_score,
+            "healthiness_score": max(0, min(100, healthiness_score)),
             "reason_tags": reason_tags,
             "score_breakdown": score_breakdown,
             "reason_blurb": _reason_blurb(place_id, restaurant, place),
@@ -1366,6 +1522,22 @@ def pick_feedback(request, place_id):
                 "cuisine": restaurant.cuisine or "",
             },
         )
+    # Keep the mood-rerank cache in sync with Not interested (#211).
+    if saved == RecommendationFeedback.NOT_INTERESTED or (
+        existing is not None and existing.value == RecommendationFeedback.NOT_INTERESTED
+    ):
+        selected_boro = request.POST.get("boro", "").strip()
+        seed = _ranking_seed(request, selected_boro)
+        pool = _load_top_picks_pool(request.user.pk, selected_boro, seed)
+        if pool:
+            cleaned = [pick for pick in pool if pick.get("place_id") != place_id]
+            if saved == RecommendationFeedback.NOT_INTERESTED:
+                _store_top_picks_pool(request.user.pk, selected_boro, seed, cleaned)
+            else:
+                # Undo: invalidate so the next full/rerank rebuild can include it.
+                cache.delete(
+                    _top_picks_pool_cache_key(request.user.pk, selected_boro, seed)
+                )
     if request.headers.get("Accept", "").startswith("application/json"):
         # The heart and the Top picks buttons save in the background (no
         # reload); the new choice shapes Top picks on the next visit.
@@ -1406,12 +1578,18 @@ def restaurant_what_to_order(request, place_id):
     return render(request, "search/_what_to_order.html", {"result": result})
 
 
+@staff_member_required
 @require_POST
 def refresh_place(request, place_id):
+    """Staff-only Google Places refresh (Testing Party #176).
+
+    Anonymous callers used to hit this and bill the Places API. Keep the
+    endpoint for admins, but never echo raw API error text to the page.
+    """
     try:
         enrich_place_id(place_id)
-    except PlacesAPIError as exc:
-        messages.error(request, f"Could not fetch Google data: {exc}")
+    except PlacesAPIError:
+        messages.error(request, "Couldn't refresh this place right now.")
     else:
         messages.success(request, "Google data updated.")
     return redirect("search:restaurant_detail", place_id=place_id)
@@ -1449,7 +1627,57 @@ def place_panel(request):
             value=RecommendationFeedback.LIKE,
         ).exists()
     )
+    # #172: show the same Health score as the restaurant page, not the raw AI
+    # review score, so the panel and the page agree for this viewer.
+    if ctx.get("is_restaurant") and ctx["place_id"]:
+        restaurant = Restaurant.objects.filter(place_id=ctx["place_id"]).first()
+        if restaurant is not None:
+            score = _viewer_health_score(request, restaurant)
+            if score is not None:
+                ctx["health"] = score
     return render(request, "search/_place_panel.html", ctx)
+
+
+@require_GET
+def market_calendar(request):
+    """Send a farmers market visit to Google Calendar (#87)."""
+    from search.market_calendar import event_url, find_market, upcoming_sessions
+
+    market = find_market(request.GET.get("key", ""))
+    if market is None:
+        raise Http404("No such farmers market.")
+    chosen = request.GET.get("date", "")
+    session = next(
+        (s for s in upcoming_sessions(market) if s.day.isoformat() == chosen), None
+    )
+    if session is None:
+        return HttpResponseBadRequest("The market isn't open on that date.")
+    try:
+        # Left blank, the visit covers the market's full opening hours.
+        arrive = parse_time(request.GET.get("arrive", "")) or session.opens
+        leave = parse_time(request.GET.get("leave", "")) or session.closes
+        if arrive.tzinfo or leave.tzinfo:
+            raise ValueError
+        valid = session.opens <= arrive < leave <= session.closes
+    except ValueError:
+        valid = False
+    if not valid:
+        return HttpResponseBadRequest(
+            "Choose times between "
+            f"{session.opens:%I:%M %p} and {session.closes:%I:%M %p}, "
+            "arriving before you leave."
+        )
+    repeat = request.GET.get("repeat") == "1"
+    return redirect(event_url(market, session, arrive, leave, repeat))
+
+
+def place_suggest(request):
+    """Up to 5 NYC places for the Location field. Local list only, no Google."""
+    from django.http import JsonResponse
+
+    from search.nyc_places import suggest_places
+
+    return JsonResponse({"items": suggest_places(request.GET.get("q", "")[:60])})
 
 
 def search_suggest(request):

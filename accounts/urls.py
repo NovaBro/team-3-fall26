@@ -23,7 +23,9 @@ class ProfileLoginView(LoginView):
         ):
             p = urlparse(ref)
             path = p.path + ("?" + p.query if p.query else "")
-            if not p.path.startswith(("/login", "/signup", "/logout")):
+            if not p.path.startswith(
+                ("/login", "/signup", "/logout", "/password-reset")
+            ):
                 request.session["login_back"] = path
         return super().get(request, *args, **kwargs)
 
@@ -49,6 +51,21 @@ urlpatterns = [
         views.admin_delete_comment,
         name="admin_delete_comment",
     ),
+    path(
+        "admin-dashboard/reports/<int:report_id>/action/",
+        views.admin_report_action,
+        name="admin_report_action",
+    ),
+    path(
+        "admin-dashboard/users/<int:user_id>/reactivate/",
+        views.admin_reactivate_user,
+        name="admin_reactivate_user",
+    ),
+    path(
+        "admin-dashboard/users/<int:user_id>/suspend/",
+        views.admin_suspend_user,
+        name="admin_suspend_user",
+    ),
     path("profile/", views.profile, name="profile"),
     path("checkin/", views.quick_checkin, name="quick_checkin"),
     path(
@@ -63,7 +80,22 @@ urlpatterns = [
     ),
     path("profile/<str:username>/", views.view_profile, name="view_profile"),
     path("signup/", views.signup, name="signup"),
+    path(
+        "signup/resend-verification/",
+        views.resend_verification,
+        name="resend_verification",
+    ),
     path("login/", ProfileLoginView.as_view(), name="login"),
     path("logout/", views.logout_view, name="logout"),
+    path(
+        "password-reset/",
+        views.PasswordResetView.as_view(),
+        name="password_reset",
+    ),
+    path(
+        "password-reset/<uidb64>/<token>/",
+        views.PasswordResetConfirmView.as_view(),
+        name="password_reset_confirm",
+    ),
     path("verify/<str:uidb64>/<str:token>/", views.verify_email, name="verify_email"),
 ]

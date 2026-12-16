@@ -31,6 +31,8 @@
     },
     openKey: "",
     openPoint: null,
+    reviewFilter: "all",
+    reviewsExpanded: false,
     docked: true, // details open in the side panel, not a popup
     popup: null,
     panelHome: null,
@@ -112,9 +114,9 @@
     return `/community/${kind}/${key}/${suffix}`;
   }
 
-  function renderPanel(point, payload) {
+  function renderPanel(point, payload, createdCommentId) {
     const panel = panelElement();
-    if (!panel) return;
+    if (!panel || state.openKey !== point.key) return;
     const token = csrfToken();
     clearNode(panel);
     // 59: place panel: header, health, menu and links come from our server.
@@ -126,11 +128,14 @@
       key: point.key || "", name: payload.name || point.name || "", address: payload.address || point.address || "",
       category: point.category || "", lat: point.lat ?? "", lng: point.lng ?? "",
     });
-    fetch("/search/panel/?" + q.toString(), { headers: { "X-Requested-With": "fetch" } })
+    const header = fetch("/search/panel/?" + q.toString(), { headers: { "X-Requested-With": "fetch" } })
       .then((r) => (r.ok ? r.text() : ""))
       .then((html) => {
-        if (!html || state.openKey !== (point.key || "")) return;
+        if (!html || !head.isConnected || state.openKey !== point.key) return;
         head.innerHTML = html;
+        head.querySelectorAll(".pp-tabs a").forEach((a) => {
+          a.classList.toggle("is-on", a.dataset.tab === panel.dataset.tab);
+        });
         head.querySelector(".pp-write")?.addEventListener("click", (e) => {
           e.preventDefault();
           const box = panel.querySelector(".community-review-composer, .pp-login");
@@ -226,10 +231,10 @@
 
     const pills = document.createElement("div");
     pills.className = "rv-pills";
-    [["all", "All"], ["google", "Google"], ["app", "Healthy Eats"], ["photo", "With photos"]].forEach(([k, label], n) => {
+    [["all", "All"], ["google", "Google"], ["app", "Healthy Eats"], ["photo", "With photos"]].forEach(([k, label]) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "rv-pill" + (n === 0 ? " is-on" : "");
+      b.className = "rv-pill" + (k === state.reviewFilter ? " is-on" : "");
       b.textContent = label;
       b.dataset.f = k;
       pills.appendChild(b);
@@ -251,6 +256,8 @@
       if (firstP) firstP.after(clamp(firstP));
       block.classList.add("rv-card");
       block.dataset.src = "google";
+      // Healthy Eats comments under a Google review count as Healthy Eats (#195).
+      if ((review.comments || []).length) block.dataset.appComments = "1";
       list.appendChild(block);
     });
     (payload.comments || []).forEach((comment) => {
@@ -258,25 +265,32 @@
       const strong = block.querySelector(":scope > strong");
       if (strong) strong.remove();
       const firstP = block.querySelector(":scope > p");
-      block.prepend(rvHead(comment.author || "User", "Healthy Eats review", "app"));
+      const appMeta = `${comment.rating ? `<span class="rv-stars">${stars(comment.rating)}</span> · ` : ""}Healthy Eats review`;
+      block.prepend(rvHead(comment.author || "User", appMeta, "app"));
       if (firstP) firstP.after(clamp(firstP));
       block.classList.add("rv-card");
       block.dataset.src = "app";
       if ((comment.photos || []).length) block.dataset.photo = "1";
       list.appendChild(block);
     });
-    if (!list.children.length) {
-      const empty = document.createElement("p");
-      empty.className = "rv-empty";
-      empty.textContent = "No reviews yet. Be the first to write one.";
-      list.appendChild(empty);
-    }
+    // Shown when no review matches the chosen filter (#195).
+    const empty = document.createElement("p");
+    empty.className = "rv-empty";
+    empty.setAttribute("role", "status");
+    empty.hidden = true;
+    list.appendChild(empty);
+    const emptyMessages = {
+      all: "No reviews yet. Be the first to write one.",
+      google: "No Google reviews yet.",
+      app: "No Healthy Eats reviews or comments yet.",
+      photo: "No reviews or comments with photos yet.",
+    };
     panel.appendChild(list);
 
     if ((payload.photos || []).length) {
       const strip = document.createElement("div");
       strip.className = "rv-photos";
-      payload.photos.forEach((photo) => strip.appendChild(renderPhoto(photo)));
+      payload.photos.forEach((photo) => strip.appendChild(renderPhoto(point, photo)));
       list.before(strip);
     }
 
@@ -286,26 +300,41 @@
     moreBtn.className = "rv-showmore";
     moreBtn.textContent = "Show more reviews";
     panel.appendChild(moreBtn);
-    let filter = "all", expanded = false;
     const apply = () => {
+      const filter = state.reviewFilter;
       let shown = 0, hiddenByPage = 0;
       list.querySelectorAll(".rv-card").forEach((card) => {
-        const ok = filter === "all" || (filter === "photo" ? card.dataset.photo === "1" : card.dataset.src === filter);
-        const fits = ok && (expanded || shown < PAGE);
+        let ok = filter === "all" || card.dataset.src === filter;
+        if (filter === "app" && card.dataset.appComments === "1") ok = true;
+        if (filter === "photo") {
+          // Photos on the review itself or on any comment/reply under it.
+          ok = card.dataset.photo === "1" || Boolean(card.querySelector(".community-photo img"));
+        }
+        const fits = ok && (state.reviewsExpanded || shown < PAGE);
         card.hidden = !fits;
         if (ok) { if (fits) shown++; else hiddenByPage++; }
       });
       moreBtn.hidden = hiddenByPage === 0;
+      empty.hidden = shown !== 0;
+      empty.textContent = empty.hidden ? "" : emptyMessages[filter] || emptyMessages.all;
     };
     pills.addEventListener("click", (e) => {
       const b = e.target.closest(".rv-pill");
       if (!b) return;
       pills.querySelectorAll(".rv-pill").forEach((x) => x.classList.toggle("is-on", x === b));
-      filter = b.dataset.f;
+      state.reviewFilter = b.dataset.f;
       apply();
     });
-    moreBtn.addEventListener("click", () => { expanded = true; apply(); });
+    moreBtn.addEventListener("click", () => { state.reviewsExpanded = true; apply(); });
     apply();
+
+    if (createdCommentId) {
+      header.then(() => {
+        if (!head.isConnected || panel.dataset.tab !== "reviews") return;
+        const reply = list.querySelector(`[data-comment-id="${CSS.escape(String(createdCommentId))}"]`);
+        if (reply && !reply.closest("[hidden]")) reply.scrollIntoView({ block: "nearest" });
+      });
+    }
 
     const hidden = document.createElement("input");
     hidden.type = "hidden";
@@ -323,11 +352,14 @@
 
   async function loadCommunityPanel(point) {
     const panel = panelElement();
+    state.reviewFilter = "all";
+    state.reviewsExpanded = false;
     if (!point.key) {
       showCommunityMessage("This point has no saved identity, so reviews cannot be loaded.");
       return;
     }
     if (panel) {
+      panel.dataset.tab = "overview";
       clearNode(panel);
       addText(panel, "h2", "", point.name || "Reviews");
       addText(panel, "p", "muted", "Loading reviews…");
@@ -354,7 +386,7 @@
     }
   }
 
-  function renderPhoto(photo) {
+  function renderPhoto(point, photo) {
     const figure = document.createElement("figure");
     figure.className = "community-photo";
     const image = document.createElement("img");
@@ -362,7 +394,115 @@
     image.alt = photo.author ? `Photo from ${photo.author}` : "Visitor photo";
     figure.appendChild(image);
     if (photo.author) addText(figure, "figcaption", "muted", photo.author);
+    // #192: the uploader or the comment's author can remove a photo.
+    if (photo.can_delete && photo.id) {
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "community-reply-toggle";
+      remove.textContent = "Remove photo";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm("Remove this photo?")) return;
+        await postCommunity(point, `photo/${photo.id}/delete`, new FormData());
+      });
+      figure.appendChild(remove);
+    }
+    if (photo.can_report && photo.id) {
+      figure.appendChild(createReportControl(point, { photoId: photo.id, label: "Report photo" }));
+    }
     return figure;
+  }
+
+  // Must match community.models.ContentReport.REASON_CHOICES.
+  const REPORT_REASONS = [
+    ["spam", "Spam or advertising"],
+    ["offensive", "Offensive or abusive"],
+    ["false_info", "False or misleading information"],
+    ["off_topic", "Not about this place"],
+    ["other", "Something else"],
+  ];
+
+  // A "Report" toggle plus its small form. Sends to /community/<kind>/<key>/report/
+  // and shows the answer in place; the panel is not re-rendered.
+  function createReportControl(point, options) {
+    const wrap = document.createElement("div");
+    wrap.className = "community-report";
+    const form = document.createElement("form");
+    form.className = "community-form community-form--report";
+
+    const select = document.createElement("select");
+    select.name = "reason";
+    select.required = true;
+    select.setAttribute("aria-label", "Why are you reporting this?");
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "Why are you reporting this?";
+    select.appendChild(blank);
+    REPORT_REASONS.forEach(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    });
+    form.appendChild(select);
+
+    const details = document.createElement("textarea");
+    details.name = "details";
+    details.rows = 2;
+    details.maxLength = 500;
+    details.placeholder = "Add details (optional)";
+    details.setAttribute("aria-label", "Details (optional)");
+    form.appendChild(details);
+
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "btn";
+    submit.textContent = "Send report";
+    form.appendChild(submit);
+
+    const status = document.createElement("p");
+    status.className = "muted community-report__status";
+    status.setAttribute("role", "status");
+    status.hidden = true;
+
+    const toggle = createToggle(options.label || "Report", form);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!select.value) return;
+      const data = new FormData(form);
+      if (options.commentId) data.set("comment_id", String(options.commentId));
+      if (options.photoId) data.set("photo_id", String(options.photoId));
+      submit.disabled = true;
+      let message = "Could not send the report.";
+      let ok = false;
+      try {
+        const response = await fetch(communityUrl(point, "report"), {
+          method: "POST",
+          body: data,
+          headers: { Accept: "application/json", "X-CSRFToken": csrfToken() },
+          redirect: "manual",
+        });
+        if (response.type === "opaqueredirect" || response.status === 302 || response.status === 0) {
+          message = "Log in to report.";
+        } else {
+          const payload = await response.json().catch(() => ({}));
+          ok = response.ok;
+          message = payload.message || payload.error || message;
+        }
+      } catch (_error) {
+        // keep the default message
+      }
+      submit.disabled = false;
+      status.textContent = message;
+      status.className = ok ? "muted community-report__status" : "community-error community-report__status";
+      status.hidden = false;
+      if (ok) {
+        form.hidden = true;
+        toggle.textContent = "Reported";
+        toggle.disabled = true;
+      }
+    });
+    wrap.append(toggle, form, status);
+    return wrap;
   }
 
   function createToggle(label, form) {
@@ -418,6 +558,7 @@
 
   function renderComment(point, payload, comment, options = {}) {
     const block = document.createElement("div");
+    if (comment.id) block.dataset.commentId = comment.id;
     if (options.isReply || options.underReview) {
       block.className = "community-entry community-entry--reply";
     } else {
@@ -426,8 +567,11 @@
     addText(block, "strong", "", comment.author || "User");
     addText(block, "p", "", comment.text || "");
     (comment.photos || []).forEach((photo) => {
-      block.appendChild(renderPhoto(photo));
+      block.appendChild(renderPhoto(point, photo));
     });
+    if (comment.can_report && comment.id) {
+      block.appendChild(createReportControl(point, { commentId: comment.id }));
+    }
 
     (comment.replies || []).forEach((reply) => {
       block.appendChild(renderComment(point, payload, reply, { isReply: true }));
@@ -443,13 +587,12 @@
         parentId: comment.id,
         includePhoto: true,
       });
-      const photoForm = createPhotoForm(point, comment.id);
-      actions.append(
-        createToggle("Reply", replyForm),
-        createToggle("Add photo", photoForm),
-        replyForm,
-        photoForm,
-      );
+      actions.append(createToggle("Reply", replyForm));
+      // #192: only the comment's author may attach photos to it.
+      const photoForm = comment.is_mine ? createPhotoForm(point, comment.id) : null;
+      if (photoForm) actions.append(createToggle("Add photo", photoForm));
+      actions.append(replyForm);
+      if (photoForm) actions.append(photoForm);
       block.appendChild(actions);
     }
     return block;
@@ -551,18 +694,19 @@
         deferRender: true,
       });
       if (!payload) return;
+      const createdCommentId = payload.created_comment_id;
       const photo = file?.files?.[0];
-      if (photo && payload.created_comment_id) {
+      if (photo && createdCommentId) {
         const photoData = new FormData();
         photoData.set("photo", photo);
-        photoData.set("comment_id", String(payload.created_comment_id));
+        photoData.set("comment_id", String(createdCommentId));
         const next = await postCommunity(point, "photo", photoData, {
           deferRender: true,
         });
         if (!next) return;
         payload = next;
       }
-      renderPanel(point, payload);
+      renderPanel(point, payload, createdCommentId);
     });
     return form;
   }
@@ -661,6 +805,8 @@
     return wrap;
   }
 
+  const COMMUNITY_PHOTO_MAX_BYTES = 8 * 1024 * 1024; // match community.views.PHOTO_MAX_BYTES
+
   async function postCommunity(point, action, formData, options = {}) {
     formData.set("name", point.name || "");
     formData.set("address", point.address || "");
@@ -679,7 +825,25 @@
         showCommunityMessage("Log in to post.");
         return null;
       }
-      const payload = await response.json();
+      // nginx 413 has no JSON body (Testing Party #177).
+      if (response.status === 413) {
+        if (panel) {
+          addText(
+            panel,
+            "p",
+            "community-error",
+            "Photo is too large (max 8 MB). Nothing else was saved — try a smaller image."
+          );
+        }
+        return null;
+      }
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch (_parseError) {
+        if (panel) addText(panel, "p", "community-error", "Could not save.");
+        return null;
+      }
       if (!response.ok) {
         if (panel) addText(panel, "p", "community-error", payload.error || "Could not save.");
         return null;
@@ -696,39 +860,74 @@
     const ratingInput = form.querySelector('input[name="rating"]:checked');
     if (!ratingInput) return;
 
-    const panel = panelElement();
-    const ratingData = new FormData();
-    ratingData.set("rating", ratingInput.value);
-    let payload = await postCommunity(point, "rating", ratingData, { deferRender: true });
-    if (!payload) return;
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit && submit.dataset.busy === "1") return; // Testing Party #178
+    if (submit) {
+      submit.dataset.busy = "1";
+      submit.disabled = true;
+    }
 
+    const panel = panelElement();
     const text = (form.querySelector('textarea[name="text"]')?.value || "").trim();
     const photo = form.querySelector('input[name="photo"]')?.files?.[0];
-    let createdCommentId = null;
-    if (text) {
-      const commentData = new FormData();
-      commentData.set("text", text);
-      const next = await postCommunity(point, "comment", commentData, {
-        deferRender: true,
-      });
-      if (!next) return;
-      payload = next;
-      createdCommentId = payload.created_comment_id || null;
+
+    // Validate photo before saving rating/comment so a failed upload can't half-save (#177).
+    if (photo && photo.size > COMMUNITY_PHOTO_MAX_BYTES) {
+      if (panel) {
+        addText(
+          panel,
+          "p",
+          "community-error",
+          "Photo must be 8 MB or smaller. Try a smaller image."
+        );
+      }
+      if (submit) {
+        submit.dataset.busy = "0";
+        submit.disabled = !form.querySelector('input[name="rating"]:checked');
+      }
+      return;
     }
 
-    if (photo) {
-      const photoData = new FormData();
-      photoData.set("photo", photo);
-      if (createdCommentId) photoData.set("comment_id", String(createdCommentId));
-      const next = await postCommunity(point, "photo", photoData, {
-        deferRender: true,
-      });
-      if (!next) return;
-      payload = next;
-    }
+    try {
+      const ratingData = new FormData();
+      ratingData.set("rating", ratingInput.value);
+      let payload = await postCommunity(point, "rating", ratingData, { deferRender: true });
+      if (!payload) return;
 
-    renderPanel(point, payload);
-    if (panel) panel.scrollIntoView({ block: "nearest" });
+      let createdCommentId = null;
+      if (text) {
+        const commentData = new FormData();
+        commentData.set("text", text);
+        const next = await postCommunity(point, "comment", commentData, {
+          deferRender: true,
+        });
+        if (!next) return;
+        payload = next;
+        createdCommentId = payload.created_comment_id || null;
+      }
+
+      if (photo) {
+        const photoData = new FormData();
+        photoData.set("photo", photo);
+        if (createdCommentId) photoData.set("comment_id", String(createdCommentId));
+        const next = await postCommunity(point, "photo", photoData, {
+          deferRender: true,
+        });
+        if (!next) return;
+        payload = next;
+      }
+
+      renderPanel(point, payload);
+      if (panel) panel.scrollIntoView({ block: "nearest" });
+    } finally {
+      if (submit) {
+        submit.dataset.busy = "0";
+        // Form may have been replaced by renderPanel; only re-enable if still in the DOM.
+        if (document.body.contains(submit)) {
+          submit.disabled = !form.querySelector('input[name="rating"]:checked');
+        }
+      }
+    }
   }
 
   function pointFromFeature(feature) {
@@ -1081,10 +1280,14 @@
       mapOptions.zoom = 10;
     }
 
-    // 58: keep view: reopen where the map was before the filter reload.
+    // Preserve the camera on reload or pagination within the same search.
+    const filters = new URLSearchParams(location.search);
+    filters.delete("page");
+    filters.sort();
+    const filterQuery = filters.toString();
     try {
       const saved = JSON.parse(sessionStorage.getItem("sp-map-view") || "null");
-      if (saved && Array.isArray(saved.center)) {
+      if (saved?.filterQuery === filterQuery && Array.isArray(saved.center)) {
         delete mapOptions.bounds;
         delete mapOptions.fitBoundsOptions;
         mapOptions.center = saved.center;
@@ -1115,8 +1318,57 @@
     state.map.on("moveend", () => {
       try {
         const ctr = state.map.getCenter();
-        sessionStorage.setItem("sp-map-view", JSON.stringify({ center: [ctr.lng, ctr.lat], zoom: state.map.getZoom() }));
+        sessionStorage.setItem("sp-map-view", JSON.stringify({
+          filterQuery,
+          center: [ctr.lng, ctr.lat],
+          zoom: state.map.getZoom(),
+        }));
       } catch (e) { /* ignore */ }
+    });
+    // The list follows the map: only places inside the map view stay listed.
+    const listCards = () => Array.from(document.querySelectorAll(".result[data-key]"));
+    function filterListToMap() {
+      const cards = listCards();
+      if (!cards.length || !state.map) return;
+      const view = state.map.getBounds();
+      let shown = 0;
+      cards.forEach((card) => {
+        const point = pointByKey(card.dataset.key);
+        const inside = !point || point.lat == null || point.lng == null || view.contains([point.lng, point.lat]);
+        card.hidden = !inside;
+        if (inside) shown += 1;
+      });
+      const all = shown === cards.length;
+      const count = document.getElementById("sp-count");
+      const inview = document.getElementById("sp-inview");
+      if (count) count.hidden = !all;
+      if (inview) {
+        inview.hidden = all;
+        inview.querySelector("b").textContent = String(shown);
+      }
+      let empty = document.getElementById("sp-inview-empty");
+      if (!shown) {
+        if (!empty) {
+          empty = document.createElement("p");
+          empty.id = "sp-inview-empty";
+          empty.className = "sp-empty";
+          empty.textContent = "No places in this part of the map. Move the map or press Show all.";
+          cards[0].parentNode.insertBefore(empty, cards[0]);
+        }
+        empty.hidden = false;
+      } else if (empty) {
+        empty.hidden = true;
+      }
+    }
+    state.map.on("moveend", filterListToMap);
+    state.map.once("idle", filterListToMap);
+    document.getElementById("sp-show-all")?.addEventListener("click", () => {
+      const bounds = new maplibregl.LngLatBounds();
+      listCards().forEach((card) => {
+        const point = pointByKey(card.dataset.key);
+        if (point && point.lat != null && point.lng != null) bounds.extend([point.lng, point.lat]);
+      });
+      if (!bounds.isEmpty()) state.map.fitBounds(bounds, { padding: 48, maxZoom: 15 });
     });
     state.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
     // 55: "my location" under the zoom buttons; uses the page's own location button.
@@ -1302,6 +1554,8 @@
         (pos) => {
           form.elements.lat.value = pos.coords.latitude;
           form.elements.lng.value = pos.coords.longitude;
+          // GPS replaces a typed place, so the chip reads "Near me".
+          if (form.elements.zip) form.elements.zip.value = "";
           form.submit();
         },
         () => {
@@ -1309,10 +1563,14 @@
         }
       );
     });
-    document.getElementById("clear-location")?.addEventListener("click", () => {
+    document.getElementById("clear-location")?.addEventListener("click", (event) => {
       form.elements.lat.value = "";
       form.elements.lng.value = "";
       form.elements.distance.value = "";
+      // ZIP-derived “from here” needs the ZIP cleared too, or it comes back.
+      if (event.currentTarget.dataset.clearZip && form.elements.zip) {
+        form.elements.zip.value = "";
+      }
       form.submit();
     });
   }

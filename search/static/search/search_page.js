@@ -7,6 +7,41 @@
   document.documentElement.style.setProperty("--sp-top", `${top}px`);
 })();
 
+// Results list sort: changing the field resets direction to that field's
+// default; the arrow toggles ascending / descending.
+(() => {
+  const form = document.getElementById("filter-form");
+  const sort = document.getElementById("id_sort");
+  const dir = document.getElementById("id_dir");
+  if (!form || !sort || !dir) return;
+  const defaults = (() => {
+    const el = document.getElementById("sort-default-dirs");
+    try { return el ? JSON.parse(el.textContent) : {}; } catch (e) { return {}; }
+  })();
+  function submit() {
+    if (form.requestSubmit) form.requestSubmit();
+    else form.submit();
+  }
+  sort.addEventListener("change", () => {
+    dir.value = defaults[sort.value] || "asc";
+    submit();
+  });
+  // "Sort by" menu: each line sets both the field and the order.
+  const menu = document.getElementById("sp-sort");
+  if (menu) {
+    menu.querySelectorAll("[data-sort]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.disabled || btn.classList.contains("is-on")) { menu.open = false; return; }
+        sort.value = btn.dataset.sort;
+        dir.value = btn.dataset.dir;
+        submit();
+      });
+    });
+    document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.open = false; });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && menu.open) { menu.open = false; menu.querySelector("summary").focus(); } });
+  }
+})();
+
 // Search page: filter chips live over the map, outside the <form>, so link
 // their controls to the form with the `form` attribute. Then: one chip open
 // at a time, show chosen values on the chip, hide chips for unchecked types,
@@ -31,13 +66,32 @@
       if (s.value) parts.push(s.options[s.selectedIndex].text);
     });
     const zip = chip.querySelector('input[name="zip"]');
-    if (zip && zip.value) parts.push(zip.value);
+    if (zip && zip.value && !chip.dataset.place) parts.push(zip.value);
+    const walk = chip.querySelector(".sp-walk input:checked");
+    if (walk && walk.value) parts.push(walk.nextElementSibling.textContent.trim() + " min walk");
     const ticks = chip.querySelectorAll('input[type="checkbox"]:checked').length;
     if (ticks) parts.push(`${ticks} selected`);
     if (chip.querySelector('input[name="source"][value="google"]:checked')) parts.unshift("Live Google");
     const label = chip.dataset.label || "";
     chip.querySelector("summary").textContent = parts.length ? `${label} · ${parts.join(", ")}` : label;
     chip.classList.toggle("is-active", parts.length > 0 || label === "Near me");
+    // Location chip: an x clears the place, GPS and distance at once.
+    if (chip.dataset.hasLocation) {
+      const x = document.createElement("span");
+      x.className = "sp-x";
+      x.setAttribute("role", "button");
+      x.setAttribute("aria-label", "Clear location");
+      x.textContent = "×";
+      x.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ["lat", "lng", "zip"].forEach((name) => { if (form.elements[name]) form.elements[name].value = ""; });
+        const any = chip.querySelector('.sp-walk input[value=""]');
+        if (any) any.checked = true;
+        submit();
+      });
+      chip.querySelector("summary").append(" ", x);
+    }
   }
 
   function syncTypes() {
@@ -64,7 +118,14 @@
   syncTypes();
 
   // Selects and radios apply at once; checkboxes and ZIP wait for Enter or close.
-  bar.querySelectorAll("select, input[type=radio]").forEach((el) => el.addEventListener("change", submit));
+  // The Location chip waits for Apply, so a distance can be picked before the place.
+  bar.querySelectorAll("select, input[type=radio]").forEach((el) => {
+    if (el.closest("[data-apply]")) {
+      el.addEventListener("change", () => chips.forEach(summarize));
+      return;
+    }
+    el.addEventListener("change", submit);
+  });
   bar.querySelectorAll('input[type="checkbox"], input[name="zip"]').forEach((el) => {
     el.addEventListener("change", () => { chips.forEach(summarize); syncTypes(); });
   });
@@ -159,7 +220,10 @@
     if (kind === "cuisine") { const c = on('input[type="checkbox"]').map(text); return c.length > 2 ? `${c[0]}, ${c[1]} +${c.length - 2}` : c.join(", "); }
     if (kind === "dietall") return [...on('input[type="radio"]'), ...on('input[type="checkbox"]')].map(text).join(", ");
     if (kind === "allergies") return on('input[type="checkbox"]').map(text).join(", ");
-    if (kind === "day") return on('input[type="radio"]').map(text).join(" · ");
+    if (kind === "day") {
+      const selected = on('input[type="radio"]').map(text);
+      return selected.length ? [chip.dataset.label, ...selected].join(" · ") : "";
+    }
     if (kind === "filters") {
       const parts = [];
       const areas = on('input[name="area"]').map(text);
@@ -200,6 +264,9 @@
 
   chips.forEach((chip) => {
     paint(chip);
+    chip.querySelector("[data-apply-on-close]")?.addEventListener("click", () => {
+      chip.open = false;
+    });
     chip.querySelectorAll('input[type="radio"]').forEach((i) => {
       i.addEventListener("pointerdown", () => { i.dataset.was = i.checked ? "1" : ""; });
       i.closest("label")?.addEventListener("pointerdown", () => { i.dataset.was = i.checked ? "1" : ""; });
@@ -251,14 +318,6 @@ document.addEventListener("click", (e) => {
     const write = e.target.closest(".pp-write");
     if (write) setTab(panelOf(write), "reviews");
   }, true);
-  const panel = document.getElementById("community-panel");
-  if (panel) {
-    let last = "";
-    new MutationObserver(() => {
-      const name = panel.querySelector(".pp-name")?.textContent || "";
-      if (name !== last) { last = name; panel.dataset.tab = "overview"; }
-    }).observe(panel, { childList: true });
-  }
 })();
 
 // 89: favorite hearts (list rows and panel): same Like as Explore more.
@@ -340,18 +399,33 @@ document.addEventListener("click", (e) => {
   window.addEventListener("resize", () => bar.querySelectorAll(".sp-chip[open]").forEach(fit));
 })();
 
-// 168: keep these pop-ups open while setting several things; search on close.
+// 168: keep the Diet and Market hours pop-ups open while setting several
+// things; search on close. The Filters pop-up searches as soon as a value is
+// picked (#199) and is reopened on the results page, so the list, the map and
+// the chip label always agree.
 (() => {
   const form = document.getElementById("filter-form");
   const bar = document.getElementById("sp-chips");
   if (!form || !bar) return;
-  const keep = bar.querySelectorAll('.sp-chip2[data-kind="filters"], .sp-chip2[data-kind="dietall"], .sp-chip2[data-kind="day"]');
+  const filters = bar.querySelector('.sp-chip2[data-kind="filters"]');
+  const filtersFragment = "#filters-open";
+  const searchAction = form.getAttribute("action") || "";
+  if (filters && location.hash === filtersFragment) {
+    filters.open = true;
+    history.replaceState(history.state, "", location.pathname + location.search);
+  }
+  const keep = bar.querySelectorAll('.sp-chip2[data-kind="dietall"], .sp-chip2[data-kind="day"]');
   keep.forEach((c) => { c.dataset.defer = "1"; });
   let dirty = false, allow = false;
   form.addEventListener("sp-dirty", () => { dirty = true; });
   form.addEventListener("submit", (e) => {
-    if (allow) { allow = false; return; }
-    if (bar.querySelector('.sp-chip2[data-defer][open]')) { e.preventDefault(); dirty = true; }
+    if (!allow && bar.querySelector('.sp-chip2[data-defer][open]')) {
+      e.preventDefault();
+      dirty = true;
+      return;
+    }
+    allow = false;
+    form.setAttribute("action", filters && filters.open ? searchAction + filtersFragment : searchAction);
   });
   keep.forEach((c) => c.addEventListener("toggle", () => {
     if (!c.open && dirty) { dirty = false; allow = true; form.requestSubmit ? form.requestSubmit() : form.submit(); }
@@ -366,3 +440,24 @@ document.addEventListener("pointerdown", (e) => {
   u.searchParams.set("back", location.pathname + location.search);
   a.href = u.pathname + u.search;
 }, true);
+
+// #87: Add to Google Calendar. Each market day has its own hours, so the time
+// limits and the repeat option follow the chosen day.
+(() => {
+  document.addEventListener("change", (e) => {
+    const form = e.target.closest?.(".pp-cal__form");
+    if (!form) return;
+    const { date, arrive, leave, repeat } = form.elements;
+    if (e.target === date) {
+      const { opens, closes, repeats } = date.selectedOptions[0].dataset;
+      [arrive, leave].forEach((input) => { input.min = opens; input.max = closes; });
+      arrive.value = opens;
+      leave.value = closes;
+      if (repeats === undefined) repeat.checked = false;
+      repeat.closest("label").hidden = repeats === undefined;
+    }
+    leave.setCustomValidity(
+      arrive.value && leave.value && arrive.value >= leave.value ? "Choose a time after you arrive." : ""
+    );
+  });
+})();

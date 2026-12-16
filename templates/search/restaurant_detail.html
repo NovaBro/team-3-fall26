@@ -9,7 +9,7 @@
   {% if score_breakdown %}<div class="hs-big hs-big--{% if healthiness_score >= 70 %}hi{% elif healthiness_score >= 40 %}mid{% else %}lo{% endif %}" style="--p:{{ healthiness_score|floatformat:0 }}"><span data-count="{{ healthiness_score|floatformat:0 }}">{{ healthiness_score|floatformat:0 }}</span></div>{% endif %}
   <div class="dh__text">
     <h1>{{ name }}</h1>
-<p class="muted">{% if cuisine %}{{ cuisine }} &middot; {% endif %}{{ street|title }}, {{ boro }}</p>
+    {% if cuisine or address %}<p class="muted">{% if cuisine %}{{ cuisine }}{% if address %} &middot; {% endif %}{% endif %}{{ address }}</p>{% endif %}
     {% if score_breakdown %}<div class="dh__score"><h2 id="healthiness-score-title" class="healthiness-score__title">Health score</h2>
       <p class="hs-sub">Out of 100 · Healthy index adjusted by reviews{% if score_breakdown.mode == "personal" or score_breakdown.health_focus %} and your goals{% endif %}</p>
       {% if reason_tags %}
@@ -62,6 +62,12 @@
         </details>
       </li>
     {% endfor %}
+    {% if score_breakdown.mood_delta %}
+      <li class="healthiness-score__part healthiness-score__part--checkin">
+        <span class="healthiness-score__part-label">Today's check-in</span>
+        <span class="hs-num">{{ score_breakdown.mood_delta|floatformat:"+0" }}</span>
+      </li>
+    {% endif %}
   </ul>
   </details>
   <script>
@@ -89,8 +95,9 @@
         [/^Fast-food chain$/, function (m, v) { return pts(v) === "0" ? "Not a fast-food chain" : "Fast-food chain"; }, 1],
         [/^Kept between 0 and 1$/, function (m, v) { return /→\s*1(\.0+)?$/.test(v) ? "Capped at 100" : "Food type total"; }, 2],
         [/^Prior health$/, null],
-        [/^AI-estimated menu/, function () { return "Median meal calories"; }, 2, "Menu"],
-        [/^Lighter typical meal on MenuStat/, function () { return "Median meal calories"; }, 2, "Menu"],
+        // Keep kcal in the AI label; MenuStat value is a 0–1 score, not calories (#179).
+        [/^AI-estimated menu/, function (m) { return m[0].replace(/^AI-estimated menu/, "Estimated menu"); }, 2, "Menu"],
+        [/^Lighter typical meal on MenuStat/, function () { return "Menu calorie score"; }, 2, "Menu"],
         [/^(MenuStat match|Latest menu year|Qualifying meals)$/, null],
         [/^Menu nutrition$/, null],
         [/^Blend/, function () { return "Final score"; }, 3],
@@ -130,6 +137,11 @@
         // only the last "Final score" stays final
         var f = dl.querySelectorAll(".hs-l3");
         for (var k = 0; k < f.length - 1; k++) { f[k].classList.remove("hs-l3", "is-result"); f[k].classList.add("hs-l2"); }
+        // This total is one part of the page's Health score, not the Health
+        // score itself (#172), so name it after its part.
+        var partLabel = dl.closest("details") && dl.closest("details").querySelector(".healthiness-score__part-label");
+        var lastRow = f.length ? f[f.length - 1] : null;
+        if (partLabel && lastRow && lastRow.querySelector("dt")) lastRow.querySelector("dt").textContent = partLabel.textContent.trim() + " score";
       });
     })();
   </script>

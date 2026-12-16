@@ -22,9 +22,29 @@ from django.utils.dateparse import parse_datetime
 
 from community.keys import GOOGLE, google_key
 from community.models import PlaceEnrichment, PlaceReview, Restaurant
-from restaurants.boroughs import address_component, borough_for_place
-from restaurants.boroughs import zip_from_address
+from restaurants.boroughs import (
+    address_component,
+    borough_for_place,
+    state_zip_from_address,
+    zip_from_address,
+)
 from restaurants.cuisines import cuisine_for_types
+from restaurants.places import outside_nyc_bounds
+
+# Google types that mark somewhere to eat or drink, besides the cuisine types
+# cuisine_for_types already knows (from #261).
+FOOD_TYPES = frozenset(
+    {
+        "restaurant",
+        "meal_takeaway",
+        "meal_delivery",
+        "fast_food_restaurant",
+        "bar_and_grill",
+        "food_court",
+        "cafe",
+        "bar",
+    }
+)
 
 PLACES_BASE_URL = "https://places.googleapis.com/v1"
 SEARCH_FIELD_MASK = (
@@ -242,7 +262,12 @@ def restaurant_fields(details):
     location = details.get("location") or {}
     components = details.get("addressComponents") or []
     address = details.get("formattedAddress", "") or ""
-    zipcode = address_component(components, "postal_code") or zip_from_address(address)
+    state, address_zip = state_zip_from_address(address)
+    zipcode = (
+        address_component(components, "postal_code")
+        or address_zip
+        or zip_from_address(address)
+    )
     street = (
         " ".join(
             part
@@ -259,7 +284,7 @@ def restaurant_fields(details):
         "address": address[:512],
         "street": street[:255],
         "zipcode": zipcode[:10],
-        "boro": borough_for_place(components, zipcode),
+        "boro": borough_for_place(components, zipcode) if state in ("", "NY") else "",
         "cuisine": cuisine_for_types(
             details.get("primaryType", ""), details.get("types") or ()
         ),
@@ -291,6 +316,10 @@ def save_restaurant(details):
     for name, value in fields.items():
         if value not in ("", None) or getattr(restaurant, name) in ("", None):
             setattr(restaurant, name, value)
+    state, _ = state_zip_from_address(fields["address"])
+    if state and state != "NY":
+        restaurant.boro = ""
+        restaurant.active = False
     restaurant.save()
     return restaurant
 
@@ -308,7 +337,44 @@ def _build_review(place, review):
     )
 
 
+def _validate_restaurant_details(details):
+    location = details.get("location") or {}
+    lat, lng = location.get("latitude"), location.get("longitude")
+    components = details.get("addressComponents") or []
+    state = address_component(components, "administrative_area_level_1").casefold()
+    country = address_component(components, "country").casefold()
+    county = address_component(components, "administrative_area_level_2").casefold()
+    nyc_counties = {"bronx", "kings", "new york", "queens", "richmond"}
+    has_nyc_address = (
+        county.removesuffix(" county") in nyc_counties
+        if county
+        else bool(borough_for_place(components))
+    )
+    if (
+        not isinstance(lat, (int, float))
+        or not isinstance(lng, (int, float))
+        or outside_nyc_bounds(lat, lng)
+        or (state and state not in {"ny", "new york"})
+        or (country and country not in {"us", "united states"})
+        or not has_nyc_address
+    ):
+        raise PlacesAPIError(
+            "Google place is outside New York City or lacks a NYC address."
+        )
+
+    primary = details.get("primaryType") or ""
+    types = details.get("types") or ()
+    if not (
+        cuisine_for_types(primary, types) or FOOD_TYPES.intersection([primary, *types])
+    ):
+        raise PlacesAPIError(
+            "Google place is not a restaurant or supported dining venue."
+        )
+
+
 def _save(kind, key, details):
+    if kind == GOOGLE:
+        _validate_restaurant_details(details)
     location = details.get("location") or {}
     enrichment, _created = PlaceEnrichment.objects.update_or_create(
         kind=kind,

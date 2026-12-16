@@ -9,13 +9,14 @@ from django.test import Client, RequestFactory, TestCase
 from django.urls import reverse
 
 from accounts.checkin import save_today
+from community.models import RecommendationFeedback
 from search.recommend import mood_overlay, pick_top
 from search.views import (
     _apply_mood_overlay_to_pool,
     _ranking_seed,
     _store_top_picks_pool,
 )
-from nycfood.test_utils import ALL_DATABASES
+from nycfood.test_utils import ALL_DATABASES, make_restaurant
 
 User = get_user_model()
 
@@ -110,6 +111,21 @@ class RerankEndpointTests(TestCase):
         _store_top_picks_pool(self.user.pk, boro, seed, self.pool)
         return seed
 
+    def test_rerank_updates_health_badge_to_match_home_reload(self):
+        make_restaurant("2", "Green Bowl", cuisine="Salads")
+        home_url = reverse("search:home")
+        save_today(self.user, "mood", 1)
+        save_today(self.user, "energy", 1)
+        initial = self.client.get(home_url).context["top_picks"][0]["health"]
+
+        save_today(self.user, "mood", 5)
+        save_today(self.user, "energy", 5)
+        reranked = self.client.get(reverse("search:rerank_top_picks")).json()["html"]
+        reloaded = self.client.get(home_url).context["top_picks"][0]["health"]
+
+        self.assertNotEqual(initial, reloaded)
+        self.assertIn(f'--p:{reloaded}"><span>{reloaded}</span>', reranked)
+
     def test_rerank_requires_login(self):
         self.client.logout()
         response = self.client.get(reverse("search:rerank_top_picks"))
@@ -142,6 +158,31 @@ class RerankEndpointTests(TestCase):
         self.assertLess(high.index("Green Bowl"), high.index("Burger Spot"))
         find_place.assert_not_called()
 
+    def test_rerank_uses_saved_like_state_instead_of_cached_feedback(self):
+        make_restaurant("2", "Green Bowl", cuisine="Salads")
+        feedback_url = reverse("search:pick_feedback", args=["2"])
+        checkin_url = reverse("accounts:quick_checkin")
+        rerank_url = reverse("search:rerank_top_picks")
+        for cached_value, liked, kind in ((0, True, "mood"), (1, False, "energy")):
+            with self.subTest(liked=liked):
+                self.pool[1]["feedback"] = cached_value
+                self._seed_pool()
+                feedback = self.client.post(
+                    feedback_url, {"value": "like"}, HTTP_ACCEPT="application/json"
+                )
+                self.assertEqual(feedback.json()["liked"], liked)
+                checkin = self.client.post(
+                    checkin_url,
+                    {"kind": kind, "value": 5},
+                    HTTP_ACCEPT="application/json",
+                )
+                self.assertEqual(checkin.status_code, 200)
+                html = self.client.get(rerank_url).json()["html"]
+                card = html.split('id="pick-2"', 1)[1].split("</article>", 1)[0]
+                pressed = str(liked).lower()
+                self.assertIn(f'aria-pressed="{pressed}"', card)
+                self.assertEqual("is-active" in card, liked)
+
     @patch("search.views.enrich_place_id")
     @patch("search.views._top_picks")
     def test_rerank_rebuilds_pool_on_cache_miss(self, top_picks, find_place):
@@ -155,4 +196,23 @@ class RerankEndpointTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("html", response.json())
         top_picks.assert_called_once()
+        find_place.assert_not_called()
+
+    @patch("search.views.enrich_place_id")
+    def test_rerank_drops_not_interested_places(self, find_place):
+        # Testing Party #211: mood rerank must not revive hidden places.
+        self._seed_pool()
+        make_restaurant("1", "Burger Spot", boro="Manhattan", cuisine="Hamburgers")
+        RecommendationFeedback.objects.create(
+            user_id=self.user.pk,
+            place_id="1",
+            value=RecommendationFeedback.NOT_INTERESTED,
+            name="Burger Spot",
+            cuisine="Hamburgers",
+        )
+        save_today(self.user, "mood", 5)
+        save_today(self.user, "energy", 5)
+        html = self.client.get(reverse("search:rerank_top_picks")).json()["html"]
+        self.assertNotIn("Burger Spot", html)
+        self.assertIn("Green Bowl", html)
         find_place.assert_not_called()

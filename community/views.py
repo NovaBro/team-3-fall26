@@ -1,6 +1,7 @@
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
+from django.db import router, transaction
 from django.db.models import Avg, Count
 from django.forms import ImageField
 from django.http import Http404, JsonResponse
@@ -10,6 +11,7 @@ from django.views.decorators.http import require_GET, require_POST
 from community.keys import FARMERS_MARKET, GOOGLE, GROCERY, KINDS
 from community.models import (
     CommunitySubject,
+    ContentReport,
     PlaceEnrichment,
     PlaceReview,
     UserComment,
@@ -22,21 +24,43 @@ GOOGLE_ENRICHMENT_KINDS = {GOOGLE, FARMERS_MARKET, GROCERY}
 COMMENT_LIMIT = 50
 PHOTO_LIMIT = 24
 COMMENT_MAX_LENGTH = 2000
+REPORT_DETAILS_MAX_LENGTH = 500
+# Keep under nginx client_max_body_size (Testing Party #177).
+PHOTO_MAX_BYTES = 8 * 1024 * 1024
 
 
 def _subject(kind, key, name="", address=""):
+    """Get or create a subject for authenticated writes.
+
+    Name/address are only applied on *create*. Clients cannot rename an
+    existing place by posting new values (Testing Party #175).
+    """
     if kind not in KINDS or not key:
         raise Http404("Unknown place")
-    subject, created = CommunitySubject.objects.get_or_create(
+    subject, _created = CommunitySubject.objects.get_or_create(
         kind=kind,
         key=key,
         defaults={"name": (name or "")[:255], "address": (address or "")[:512]},
     )
-    if not created and name and subject.name != name:
-        subject.name = name[:255]
-        subject.address = (address or "")[:512]
-        subject.save(update_fields=["name", "address"])
     return subject
+
+
+def _empty_panel_payload(request, kind, key):
+    """Public panel for a place with no CommunitySubject row yet — no DB write."""
+    return {
+        "kind": kind,
+        "key": key,
+        "name": "",
+        "address": "",
+        "authenticated": request.user.is_authenticated,
+        "login_url": reverse("accounts:login"),
+        "user_rating": None,
+        "average_rating": None,
+        "rating_count": 0,
+        "comments": [],
+        "photos": [],
+        "google": _google_payload(kind, key),
+    }
 
 
 def _author_labels(user_ids):
@@ -53,6 +77,7 @@ def _google_payload(
     labels=None,
     photos_by_comment=None,
     replies_by_parent=None,
+    viewer_id=None,
 ):
     if kind not in GOOGLE_ENRICHMENT_KINDS or not key:
         return None
@@ -78,7 +103,13 @@ def _google_payload(
                 "text": review.text,
                 "relative_time": review.relative_time,
                 "comments": [
-                    _comment_dict(comment, labels, photos_by_comment, replies_by_parent)
+                    _comment_dict(
+                        comment,
+                        labels,
+                        photos_by_comment,
+                        replies_by_parent,
+                        viewer_id=viewer_id,
+                    )
                     for comment in comments_by_review.get(review.id, [])
                 ],
             }
@@ -87,7 +118,14 @@ def _google_payload(
     }
 
 
-def _photo_dict(photo, labels):
+def _can_delete_photo(photo, user_id, comment_user_id=None):
+    """Uploader, or the author of the comment it is attached to (#192)."""
+    if user_id is None:
+        return False
+    return user_id in (photo.user_id, comment_user_id)
+
+
+def _photo_dict(photo, labels, viewer_id=None, comment_user_id=None):
     if not photo.image:
         return None
     return {
@@ -95,14 +133,23 @@ def _photo_dict(photo, labels):
         "url": photo.image.url,
         "author": labels.get(photo.user_id, "User"),
         "created_at": photo.created_at.isoformat(),
+        "can_delete": _can_delete_photo(photo, viewer_id, comment_user_id),
+        "can_report": viewer_id is not None and photo.user_id != viewer_id,
     }
 
 
-def _comment_dict(comment, labels, photos_by_comment, replies_by_parent=None):
+def _comment_dict(
+    comment,
+    labels,
+    photos_by_comment,
+    replies_by_parent=None,
+    ratings_by_user=None,
+    viewer_id=None,
+):
     photos = [
         item
         for item in (
-            _photo_dict(photo, labels)
+            _photo_dict(photo, labels, viewer_id, comment.user_id)
             for photo in photos_by_comment.get(comment.id, [])
         )
         if item is not None
@@ -113,13 +160,38 @@ def _comment_dict(comment, labels, photos_by_comment, replies_by_parent=None):
         "text": comment.text,
         "created_at": comment.created_at.isoformat(),
         "photos": photos,
+        "is_mine": viewer_id is not None and comment.user_id == viewer_id,
+        "can_report": viewer_id is not None and comment.user_id != viewer_id,
     }
+    if ratings_by_user is not None:
+        # The author's star rating for this place, shown on the review row (#200).
+        payload["rating"] = ratings_by_user.get(comment.user_id)
     if replies_by_parent is not None:
         payload["replies"] = [
-            _comment_dict(reply, labels, photos_by_comment)
+            _comment_dict(reply, labels, photos_by_comment, viewer_id=viewer_id)
             for reply in replies_by_parent.get(comment.id, [])
         ]
     return payload
+
+
+def _recent_comments(subject):
+    """The newest COMMENT_LIMIT comments, oldest first (#184).
+
+    Taking the oldest ones instead would hide every comment past the limit.
+    A recent reply keeps its thread by pulling in its parent comment even
+    when the parent is older than the limit.
+    """
+    recent = list(
+        subject.comments.select_related("parent", "google_review").order_by(
+            "-created_at", "-pk"
+        )[:COMMENT_LIMIT]
+    )
+    by_id = {comment.pk: comment for comment in recent}
+    for comment in recent:
+        parent = comment.parent
+        if parent is not None and parent.subject_id == subject.pk:
+            by_id.setdefault(parent.pk, parent)
+    return sorted(by_id.values(), key=lambda item: (item.created_at, item.pk))
 
 
 def panel_payload(request, subject):
@@ -131,11 +203,8 @@ def panel_payload(request, subject):
             .values_list("score", flat=True)
             .first()
         )
-    comments = list(
-        subject.comments.select_related("parent", "google_review").order_by(
-            "created_at"
-        )[:COMMENT_LIMIT]
-    )
+    comments = _recent_comments(subject)
+    viewer_id = request.user.id if request.user.is_authenticated else None
     photos = list(subject.photos.select_related("comment").all()[:PHOTO_LIMIT])
     labels = _author_labels(
         {item.user_id for item in comments} | {item.user_id for item in photos}
@@ -158,6 +227,11 @@ def panel_payload(request, subject):
         else:
             top_level.append(comment)
     top_level.reverse()
+    ratings_by_user = dict(
+        subject.ratings.filter(
+            user_id__in={comment.user_id for comment in top_level}
+        ).values_list("user_id", "score")
+    )
     for review_comments in comments_by_review.values():
         review_comments.reverse()
     average = stats["average"]
@@ -172,12 +246,19 @@ def panel_payload(request, subject):
         "average_rating": round(average, 1) if average is not None else None,
         "rating_count": stats["count"],
         "comments": [
-            _comment_dict(comment, labels, photos_by_comment, replies_by_parent)
+            _comment_dict(
+                comment,
+                labels,
+                photos_by_comment,
+                replies_by_parent,
+                ratings_by_user=ratings_by_user,
+                viewer_id=viewer_id,
+            )
             for comment in top_level
         ],
         "photos": [
             item
-            for item in (_photo_dict(photo, labels) for photo in pin_photos)
+            for item in (_photo_dict(photo, labels, viewer_id) for photo in pin_photos)
             if item is not None
         ],
         "google": _google_payload(
@@ -187,18 +268,19 @@ def panel_payload(request, subject):
             labels=labels,
             photos_by_comment=photos_by_comment,
             replies_by_parent=replies_by_parent,
+            viewer_id=viewer_id,
         ),
     }
 
 
 @require_GET
 def detail(request, kind, key):
-    subject = _subject(
-        kind,
-        key,
-        name=request.GET.get("name", ""),
-        address=request.GET.get("address", ""),
-    )
+    if kind not in KINDS or not key:
+        raise Http404("Unknown place")
+    subject = CommunitySubject.objects.filter(kind=kind, key=key).first()
+    if subject is None:
+        # Read-only: never create or rename from GET query params (#175).
+        return JsonResponse(_empty_panel_payload(request, kind, key))
     return JsonResponse(panel_payload(request, subject))
 
 
@@ -243,7 +325,8 @@ def _parent_comment(subject, raw_parent_id):
     return parent, None
 
 
-def _comment_for_photo(subject, raw_comment_id):
+def _comment_for_photo(subject, raw_comment_id, user_id):
+    """Return the viewer's own comment on *subject*, or an error (#192)."""
     if raw_comment_id in (None, ""):
         return None, None
     try:
@@ -253,6 +336,10 @@ def _comment_for_photo(subject, raw_comment_id):
     comment = UserComment.objects.filter(pk=comment_id, subject=subject).first()
     if comment is None:
         return None, JsonResponse({"error": "Comment not found."}, status=400)
+    if comment.user_id != user_id:
+        return None, JsonResponse(
+            {"error": "You can only add photos to your own comments."}, status=403
+        )
     return comment, None
 
 
@@ -307,13 +394,31 @@ def comment(request, kind, key):
         return JsonResponse(
             {"error": "A reply cannot also target a Google review."}, status=400
         )
-    created = UserComment.objects.create(
-        subject=subject,
-        parent=parent,
-        google_review=google_review,
-        user_id=request.user.id,
-        text=text,
-    )
+    created = None
+    if parent is None and google_review is None:
+        # One Healthy Eats review per user per place (#171): a new review
+        # updates the earlier one, so its replies and photos stay attached.
+        created = (
+            UserComment.objects.filter(
+                subject=subject,
+                user_id=request.user.id,
+                parent__isnull=True,
+                google_review__isnull=True,
+            )
+            .order_by("-created_at", "-pk")
+            .first()
+        )
+        if created is not None:
+            created.text = text
+            created.save(update_fields=["text"])
+    if created is None:
+        created = UserComment.objects.create(
+            subject=subject,
+            parent=parent,
+            google_review=google_review,
+            user_id=request.user.id,
+            text=text,
+        )
     payload = panel_payload(request, subject)
     payload["created_comment_id"] = created.id
     return JsonResponse(payload)
@@ -331,11 +436,18 @@ def photo(request, kind, key):
     upload = request.FILES.get("photo")
     if upload is None:
         return JsonResponse({"error": "Choose an image to upload."}, status=400)
+    if getattr(upload, "size", 0) > PHOTO_MAX_BYTES:
+        return JsonResponse(
+            {"error": "Photo must be 8 MB or smaller. Try a smaller image."},
+            status=400,
+        )
     try:
         cleaned = ImageField().clean(upload)
     except ValidationError:
         return JsonResponse({"error": "Upload an image file."}, status=400)
-    linked_comment, error = _comment_for_photo(subject, request.POST.get("comment_id"))
+    linked_comment, error = _comment_for_photo(
+        subject, request.POST.get("comment_id"), request.user.id
+    )
     if error is not None:
         return error
     UserPhoto.objects.create(
@@ -345,3 +457,101 @@ def photo(request, kind, key):
         image=cleaned,
     )
     return JsonResponse(panel_payload(request, subject))
+
+
+@login_required
+@require_POST
+def photo_delete(request, kind, key, photo_id):
+    """Remove a photo; allowed for its uploader or the linked comment's author."""
+    subject = CommunitySubject.objects.filter(kind=kind, key=key).first()
+    if subject is None:
+        raise Http404("Place not found.")
+    item = (
+        UserPhoto.objects.filter(pk=photo_id, subject=subject)
+        .select_related("comment")
+        .first()
+    )
+    if item is None:
+        raise Http404("Photo not found.")
+    comment_user_id = item.comment.user_id if item.comment_id else None
+    if not _can_delete_photo(item, request.user.id, comment_user_id):
+        return JsonResponse(
+            {"error": "You can only remove your own photos."}, status=403
+        )
+    image = item.image
+    using = router.db_for_write(UserPhoto)
+    with transaction.atomic(using=using):
+        item.delete()
+
+    def delete_unreferenced_image():
+        # Remove the stored file only once the row is gone for good, and only
+        # if no other photo row still points at the same file.
+        if image and not UserPhoto.objects.filter(image=image.name).exists():
+            image.delete(save=False)
+
+    transaction.on_commit(delete_unreferenced_image, using=using, robust=True)
+    return JsonResponse(panel_payload(request, subject))
+
+
+def _report_target(subject, request):
+    """The comment or photo named in the POST, or an error response."""
+    comment_id = (request.POST.get("comment_id") or "").strip()
+    photo_id = (request.POST.get("photo_id") or "").strip()
+    if bool(comment_id) == bool(photo_id):
+        return None, JsonResponse(
+            {"error": "Choose one comment or photo to report."}, status=400
+        )
+    model, raw_id = (UserComment, comment_id) if comment_id else (UserPhoto, photo_id)
+    try:
+        pk = int(raw_id)
+    except ValueError:
+        return None, JsonResponse({"error": "Item not found."}, status=404)
+    target = model.objects.filter(pk=pk, subject=subject).first()
+    if target is None:
+        return None, JsonResponse({"error": "Item not found."}, status=404)
+    return target, None
+
+
+@login_required
+@require_POST
+def report(request, kind, key):
+    """Flag another user's comment or photo for the admin team (one per user)."""
+    subject = CommunitySubject.objects.filter(kind=kind, key=key).first()
+    if subject is None:
+        raise Http404("Place not found.")
+    target, error = _report_target(subject, request)
+    if error is not None:
+        return error
+    if target.user_id == request.user.id:
+        return JsonResponse({"error": "You cannot report your own post."}, status=400)
+    reason = request.POST.get("reason", "")
+    if reason not in dict(ContentReport.REASON_CHOICES):
+        return JsonResponse({"error": "Choose a reason for the report."}, status=400)
+    details = (request.POST.get("details") or "").strip()
+    if len(details) > REPORT_DETAILS_MAX_LENGTH:
+        return JsonResponse(
+            {"error": "Details must be 500 characters or fewer."}, status=400
+        )
+    if isinstance(target, UserComment):
+        lookup = {"comment": target}
+    else:
+        lookup = {"photo": target}
+    _report, created = ContentReport.objects.update_or_create(
+        reporter_id=request.user.id,
+        **lookup,
+        defaults={
+            "subject": subject,
+            "reason": reason,
+            "details": details,
+            # Reporting again re-opens a report an admin already closed.
+            "status": ContentReport.OPEN,
+            "resolved_at": None,
+            "resolved_by_id": None,
+        },
+    )
+    message = (
+        "Thanks. An admin will review this."
+        if created
+        else "You already reported this. We updated your report."
+    )
+    return JsonResponse({"ok": True, "message": message})

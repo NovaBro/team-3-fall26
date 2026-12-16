@@ -121,7 +121,7 @@ TYPE_CUISINES = {
     "turkish_restaurant": "Turkish",
     "vegan_restaurant": "Vegan",
     "vegetarian_restaurant": "Vegetarian",
-    "vietnamese_restaurant": "Southeast Asian",
+    "vietnamese_restaurant": "Vietnamese",
     "western_restaurant": "American",
     "wine_bar": "American",
 }

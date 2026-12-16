@@ -68,6 +68,15 @@ NYC_BOUNDS = {
     "high": {"latitude": 40.9176, "longitude": -73.7004},
 }
 
+
+def outside_nyc_bounds(latitude, longitude):
+    return any(
+        value is not None
+        and not NYC_BOUNDS["low"][axis] <= value <= NYC_BOUNDS["high"][axis]
+        for axis, value in (("latitude", latitude), ("longitude", longitude))
+    )
+
+
 DEFAULT_BIAS_RADIUS_M = 2000.0
 METERS_PER_MILE = 1609.344
 

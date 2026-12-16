@@ -20,6 +20,10 @@ list). ``score_dishes`` gives each dish a MiniLM health score and goal
 scores; ``pick`` chooses from the healthy dishes (health >= HEALTHY_AT),
 leaving out dishes that list one of the user's allergens and ranking down
 dishes they dislike. Small menus get fewer or no picks (``pick_count``).
+MenuStat picks follow the same meal rule as the MenuStat table on the
+restaurant page (``search.menustat``): entrees, sandwiches, salads, burgers,
+pizza or soup with at least 15 g protein, kids' meals excluded. Other items
+(sides, snacks, kids' items) are still listed, just never picked.
 """
 
 from __future__ import annotations
@@ -39,7 +43,11 @@ from django.core.cache import cache
 from django.db.models import Max
 
 from search import health_ai
-from search.menustat import match_menustat_restaurant
+from search.menustat import (
+    MEAL_CATEGORIES,
+    MIN_PROTEIN_G,
+    match_menustat_restaurant,
+)
 from search.profile_options import (
     GOAL_LABELS,
     allergen_words_in,
@@ -107,6 +115,7 @@ class Dish:
     rank: float = 0.0
     notes: list = field(default_factory=list)
     picked: bool = False  # highlighted in the menu list
+    meal: bool = True  # may be picked (MenuStat: only qualifying meals)
 
     @property
     def text(self):
@@ -158,14 +167,33 @@ def menustat_dishes(name):
     rows = (
         MenuItem.objects.filter(restaurant=chain, year=latest)
         .order_by("food_category", "item_name")
-        .values_list("item_name", "item_description", "food_category", "calories")
+        .values_list(
+            "item_name",
+            "item_description",
+            "food_category",
+            "calories",
+            "protein",
+            "kids_meal",
+        )
     )
     dishes = []
-    for item, desc, category, calories in rows:
+    for item, desc, category, calories, protein, kids_meal in rows:
         kind = MENUSTAT_KINDS.get(category, "food")
         if kind:
+            meal = (
+                category in MEAL_CATEGORIES
+                and not kids_meal
+                and protein is not None
+                and protein >= MIN_PROTEIN_G
+            )
             dishes.append(
-                Dish(item or "", desc or "", kind, calories=_calories(calories))
+                Dish(
+                    item or "",
+                    desc or "",
+                    kind,
+                    calories=_calories(calories),
+                    meal=meal,
+                )
             )
     return clean(dishes)
 
@@ -591,7 +619,7 @@ def build(name, place, profile, query, get_encoder=None, place_id=None):
 def _add_picks(result, dishes, profile, get_encoder):
     goals = _profile_lists(profile)[0]
     result.goal_labels = [GOAL_LABELS[goal] for goal in goals]
-    food = [dish for dish in dishes if dish.kind == "food"]
+    food = [dish for dish in dishes if dish.kind == "food" and dish.meal]
     count = pick_count(len(food))
     encoder = get_encoder() if (count and get_encoder) else None
     if encoder is None:
