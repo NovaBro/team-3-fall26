@@ -105,6 +105,35 @@ def available_health_thresholds(selected=""):
     ]
 
 
+def available_diets(cuisine=None, selected=""):
+    """Diet keys that match at least one saved restaurant for the cuisine filter.
+
+    ``cuisine`` is a cuisine name, a list of names, or empty (no cuisine filter).
+    A diet that is already selected stays listed so an old link remains usable.
+    """
+    from restaurants.diet_filters import DIETS
+    from search.diet_classify import diet_q
+
+    qs = Restaurant.pool.exclude(name="").filter(
+        business_status__in=(Restaurant.OPERATIONAL, "")
+    )
+    wanted = []
+    if cuisine:
+        wanted = cuisine if isinstance(cuisine, (list, tuple)) else [cuisine]
+        wanted = [name for name in wanted if name]
+    if wanted:
+        any_of = Q()
+        for name in wanted:
+            any_of |= Q(cuisine__istartswith=name)
+        qs = qs.filter(any_of)
+
+    available = []
+    for key in DIETS:
+        if qs.filter(diet_q(key)).exists() or key == selected:
+            available.append(key)
+    return available
+
+
 NYC_LATITUDE_RANGE = (40.3, 41.1)
 NYC_LONGITUDE_RANGE = (-74.3, -73.6)
 FARMERS_MARKET_LOCATION_OVERRIDES = {

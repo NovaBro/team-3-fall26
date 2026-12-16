@@ -10,6 +10,7 @@
   <div class="dh__text">
     <h1>{{ name }}</h1>
     {% if cuisine or address %}<p class="muted">{% if cuisine %}{{ cuisine }}{% if address %} &middot; {% endif %}{% endif %}{{ address }}</p>{% endif %}
+    {% if diet_labels %}<p class="muted">Diet options: {{ diet_labels|join:", " }} <small>(AI-classified from reviews and menus; confirm with the restaurant)</small></p>{% endif %}
     {% if score_breakdown %}<div class="dh__score"><h2 id="healthiness-score-title" class="healthiness-score__title">Health score</h2>
       <p class="hs-sub">Out of 100 · Healthy index adjusted by reviews{% if score_breakdown.mode == "personal" or score_breakdown.health_focus %} and your goals{% endif %}</p>
       {% if reason_tags %}
@@ -233,7 +234,7 @@
   <tbody>
     {% for item in menu_picks %}
       <tr>
-        <td>{{ item.item_name }}</td>
+        <td>{{ item.item_name }}{% for _key, label in item.diets %} <span class="menu-tag menu-tag--diet menu-tag--small">{{ label }}</span>{% endfor %}</td>
         <td>{{ item.food_category }}</td>
         <td class="mono">{{ item.calories|floatformat:0 }}</td>
         <td class="mono">{{ item.protein|floatformat:0 }}</td>

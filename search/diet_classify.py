@@ -6,8 +6,9 @@ chains, else the Gemini-estimated menu (``community.MenuEstimate``), which the
 prompt marks as a guess. Answers are stored in ``community.DietLabel``; the web
 server only reads them.
 
-A diet is "yes" when the place has several suitable main dishes or says so;
-halal and kosher need an explicit mention, and are never a certification.
+A diet is "yes" when the menu or reviews show suitable main options for that
+diet (not only places that specialize in it). Halal and kosher need an
+explicit mention, and are never a certification.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from restaurants.diet_filters import DIETS
 from search.ai_scores import menu_texts
 from search.menu_estimate import RateLimited, gemini_generate  # noqa: F401
 
-PROMPT_VERSION = "v1"  # bump when the prompt changes; older labels are redone
+PROMPT_VERSION = "v2"  # bump when the prompt changes; older labels are redone
 DIET_KEYS = tuple(DIETS)
 MAX_REVIEWS = 8
 MAX_REVIEW_CHARS = 400
@@ -30,16 +31,18 @@ PROMPT = (
     "You label NYC restaurants for a food-search app's diet filter. For each "
     "restaurant below, decide for every diet ("
     + ", ".join(DIET_KEYS)
-    + ") whether a person on that diet can eat well there.\n"
+    + ") whether a person on that diet can eat there.\n"
     "Rules:\n"
-    "- true only if the place clearly has several suitable main dishes, or "
-    "the reviews or the name say it caters to that diet. A single side dish "
-    "is not enough.\n"
-    '- Menus marked "estimated" are guesses from the name and cuisine: treat '
-    "them as weak evidence. Reviews and real menus count more.\n"
+    "- vegetarian, vegan, pescatarian, keto: true if the menu or reviews show "
+    "suitable main-dish options a person on that diet could order (for "
+    "example veggie burgers, pasta without meat, tofu bowls, fish plates). "
+    "They do not need to specialize in the diet. A single side dish or "
+    "salad-only add-on is not enough.\n"
+    '- Menus marked "estimated" are guesses from the name and cuisine: still '
+    "use them when they clearly list fitting mains; reviews and real menus "
+    "count more when they conflict.\n"
     "- halal and kosher: true only if the reviews, name or menu explicitly "
-    "say halal or kosher.\n"
-    "- When unsure, answer false.\n"
+    "say halal or kosher. When unsure for halal or kosher, answer false.\n"
     'For each diet you mark true, give a short reason (under 15 words) in "reasons".\n'
     "Reply ONLY with JSON: "
     '{"restaurants": [{"id": "...", '
@@ -67,20 +70,28 @@ def current_labels():
 
 
 def diet_q(diet):
-    """Q on Restaurant for ``diet``: labeled yes, or unlabeled with a diet cuisine.
+    """Q on Restaurant for ``diet``: menu dish match, else no-menu label fallback.
 
-    Restaurants not yet classified fall back to the old cuisine match
-    (e.g. a "Vegan" cuisine counts as vegetarian) so the filter still works
-    before ``classify_diets`` has run.
+    Prefer places with a stored MenuStat / MenuEstimate dish that supports the
+    diet (see ``search.menu_diet_index``). Places with no stored menu still use
+    ``DietLabel`` (any prompt version) or the old cuisine fallback for
+    unlabeled rows.
     """
     from django.db.models import Q
 
-    labels = current_labels()
-    yes = labels.filter(**{diet: True}).values("place_id")
+    from community.models import DietLabel
+    from search.menu_diet_index import place_ids_for_diet, places_with_any_menu
+
+    menu_yes = place_ids_for_diet(diet)
+    with_menu = places_with_any_menu()
+    labels = DietLabel.objects.all()
+    label_yes = labels.filter(**{diet: True}).values("place_id")
     fallback = DIETS[diet]["cuisines"] or ()
-    return Q(place_id__in=yes) | (
+    no_menu = ~Q(place_id__in=with_menu)
+    label_or_cuisine = Q(place_id__in=label_yes) | (
         ~Q(place_id__in=labels.values("place_id")) & Q(cuisine__in=fallback)
     )
+    return Q(place_id__in=menu_yes) | (no_menu & label_or_cuisine)
 
 
 def current_label(place_id):
@@ -93,6 +104,22 @@ def current_label(place_id):
     if row is None or not is_current(row.model_name):
         return None
     return row
+
+
+def label_for_display(place_id):
+    """DietLabel to show on the detail page (any prompt version).
+
+    Matches Search ``diet_q``, which still trusts older labels until
+    ``classify_diets`` rewrites them. Prefer a current-prompt row when present.
+    """
+    from community.models import DietLabel
+
+    if not place_id:
+        return None
+    current = current_labels().filter(place_id=place_id).first()
+    if current is not None:
+        return current
+    return DietLabel.objects.filter(place_id=place_id).first()
 
 
 def diets_for(label):

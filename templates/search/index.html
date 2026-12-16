@@ -132,8 +132,8 @@
         <summary>Diet</summary>
         <div class="sp-pop sp-pop2">
           <p class="sp-cap">Diet</p>
-          <div class="sp-pills">
-          {% for value, label in diet_pills %}<label class="sp-pill"><input type="radio" name="diet" value="{{ value }}"{% if form.diet.value == value %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}
+          <div class="sp-pills" id="sp-diet-pills" data-diet-options-url="{% url 'search:diet_options' %}">
+          {% for value, label in diet_pills %}<label class="sp-pill{% if value not in available_diet_keys %} is-unavailable{% endif %}"><input type="radio" name="diet" value="{{ value }}"{% if form.diet.value == value %} checked{% endif %}{% if value not in available_diet_keys %} disabled{% endif %}><span>{{ label }}</span></label>{% endfor %}
         </div>
           <p class="sp-cap">Allergies</p>
           {% for choice in form.avoid %}<label class="sp-switch">{{ choice.tag }}<span>No {{ choice.data.value }}</span><i aria-hidden="true"></i></label>{% endfor %}
